@@ -1095,7 +1095,7 @@ def _dc_js_runtimes() -> dict:
 DC_POT_PAKET = "bgutil-ytdlp-pot-provider"
 DC_POT_PORT = 4416
 DC_POT_QUELLE = "https://codeload.github.com/Brainicism/bgutil-ytdlp-pot-provider/tar.gz/refs/tags/{v}"
-_dc_pot_st: dict = {"gestartet": False, "an": False, "fehler": "", "version": "", "proc": None, "t": 0.0}
+_dc_pot_st: dict = {"gestartet": False, "an": False, "fehler": "", "version": "", "proc": None, "t": 0.0, "schritt": "noch nicht gestartet"}
 
 
 def _dc_pot_ok() -> bool:
@@ -1122,6 +1122,7 @@ def _dc_pot_einrichten(deno: str) -> Path:
     srv = basis / "server"
     if (srv / "node_modules" / "bgutils-js").is_dir():
         return srv
+    _dc_pot_st["schritt"] = "wird eingerichtet (lädt einmalig Pakete, ein paar Minuten)"
     basis.mkdir(parents=True, exist_ok=True)
     r = httpx.get(DC_POT_QUELLE.format(v=ver), timeout=120.0, follow_redirects=True)
     r.raise_for_status()
@@ -1162,6 +1163,7 @@ def _dc_pot_lauf() -> None:
                 if not deno:
                     raise RuntimeError("Deno fehlt (wird mit yt-dlp nachinstalliert)")
                 srv = _dc_pot_einrichten(deno)
+                _dc_pot_st["schritt"] = "startet"
                 pr = _dc_pot_st.get("proc")
                 if pr is not None and pr.poll() is None:
                     pr.kill()
@@ -1566,6 +1568,7 @@ def _dc_yt_status() -> dict:
     sp = _dc_yt.get("sperre") or {}
     return {"cookies": ck.exists(), "cookies_t": int(ck.stat().st_mtime) if ck.exists() else 0,
             "token": bool(_dc_pot_st.get("an")), "token_fehler": _dc_pot_st.get("fehler") or "",
+            "token_schritt": _dc_pot_st.get("schritt") or "",
             "client": "/".join(_dc_yt.get("client") or ()), "heim_fehler": _dc_yt.get("heim_fehler") or "",
             "sperre_t": int(sp.get("t") or 0), "sperre_mit_cookies": bool(sp.get("cookies")), "gut_t": int(_dc_yt.get("gut_t") or 0)}
 
@@ -4280,6 +4283,12 @@ async def _dc_startup() -> None:
                     await dc_start(b["id"])
                 except Exception as exc:  # noqa: BLE001
                     print(f"[Discord] Autostart {b.get('name')}: {exc!r}", flush=True)
+        # YouTube-Zugang (JS-Laufzeit + Token-Helfer) gleich beim Start einrichten, nicht erst beim ersten Titel
+        if _dc_bots():
+            try:
+                await asyncio.to_thread(_dc_js_runtimes)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[Discord] YouTube-Zugang einrichten: {exc!r}", flush=True)
     asyncio.create_task(_later())
     asyncio.create_task(_dc_sync_loop())
 
