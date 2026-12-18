@@ -198,6 +198,81 @@ async def main():
     leer.cleanup()
     h._dc_start_source = orig_start
 
+    # 1d) Heimweg über Jarvis mit eigenem Zertifikat / IP statt Hostname: ffmpeg darf das Zertifikat nicht prüfen
+    #     (Sven 18.12.: „certificate verify failed“ -> Code 251, kein Ton). Echter https-Server mit selbst signiertem Zertifikat.
+    import ssl, subprocess, threading, http.server, functools
+    tmp = Path(tempfile.mkdtemp(prefix="hud-dctls-"))
+    if subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(tmp / "k.pem"), "-out", str(tmp / "c.pem"),
+                       "-days", "1", "-subj", "/CN=jarvis.example"], capture_output=True).returncode == 0:
+        (tmp / "t.wav").write_bytes(wav.read_bytes())
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(tmp)))
+        kx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        kx.load_cert_chain(str(tmp / "c.pem"), str(tmp / "k.pem"))
+        srv.socket = kx.wrap_socket(srv.socket, server_side=True)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        url = f"https://127.0.0.1:{srv.server_address[1]}/t.wav"
+        h._dc_heim_fn = lambda s_: {"stream": url, "titel": "Heim", "tls_aus": True}
+        try:
+            info = h._dc_heim("ytsearch1:x", {})
+        finally:
+            h._dc_heim_fn = None
+        check(info and info.get("tls_aus") and info.get("ueber") == "Home Assistant", "Heimweg reicht „Zertifikat nicht prüfen“ an den Player weiter")
+        heim = h._dc_source(discord, info, 60, 0.0, key="b1-1")
+        lies(heim, 20)
+        args = " ".join(map(str, getattr(getattr(heim.inner, "original", heim.inner), "_process").args))
+        heim.cleanup()
+        check("-tls_verify 0" in args, "ffmpeg bekommt -tls_verify 0 beim Heimweg")
+        check(heim.frames > 0, f"Ton kommt über https mit selbst signiertem Zertifikat an ({heim.frames} Frames)")
+        streng = h._dc_source(discord, {"stream": url}, 60, 0.0, key="b1-1")
+        args = " ".join(map(str, getattr(getattr(streng.inner, "original", streng.inner), "_process").args))
+        streng.cleanup()
+        check("-tls_verify" not in args, "andere Quellen (YouTube, Radio) prüfen das Zertifikat weiter")
+        srv.shutdown()
+    else:
+        print("  (openssl fehlt: Zertifikats-Test übersprungen)")
+
+    # 1e) Sven (18.12.): Titel ohne Ton dürfen nicht aus der Playlist verschwinden
+    gesagt.clear()
+    p, g = setup()
+    alt_sync, alt_start, alt_np = h._dc_stream_sync, h._dc_start_source, h._dc_np_msg
+    gestartet = []
+
+    async def start_ok(p_, vc, info, start, versuch=0):
+        gestartet.append(info["titel"])
+
+    async def np_leer(p_):
+        return None
+
+    try:
+        h._dc_start_source, h._dc_np_msg = start_ok, np_leer
+        h._dc_stream_sync = lambda t: {"stream": "x", "titel": t.get("titel"), "url": "https://www.youtube.com/watch?v=" + t["titel"]}
+        p["cur"] = {"titel": "A", "url": "https://www.youtube.com/watch?v=A"}
+        p["queue"] = [{"titel": "B"}, {"titel": "C"}]
+        p["_hinten"], p["_skip"], p["_fehl_folge"] = True, True, 1  # so hinterlässt der Ton-Wächter einen Titel ohne Ton
+        await h._dc_play_next(p)
+        check(p["cur"]["titel"] == "B" and [t["titel"] for t in p["queue"]] == ["C", "A"] and p["queue"][-1].get("fehl") == 1,
+              f"kein Ton -> Titel hinten wieder angestellt, nicht weg ({[t['titel'] for t in p['queue']]})")
+
+        def nie(t):
+            raise h._DcNichtAbspielbar(t.get("titel"), "YouTube: gesperrt")
+        h._dc_stream_sync = nie
+        p["cur"], p["_fehl_folge"] = None, 0
+        p["queue"] = [{"titel": x} for x in "DEFGH"]
+        gestartet.clear()
+        await h._dc_play_next(p)
+        check(len(p["queue"]) == 5 and sorted(t["titel"] for t in p["queue"]) == list("DEFGH"),
+              f"nicht abspielbar -> alle Titel bleiben in der Liste ({[t['titel'] for t in p['queue']]})")
+        check(p["cur"] is None and any(t.startswith("⏸️") and "Liste bleibt (5 Titel)" in t for t in gesagt) and p["fehler"].startswith("Angehalten"),
+              f"nach 3 Fehlern hintereinander anhalten statt die Liste leer zu spielen ({p['fehler'][:80]})")
+        check(p.get("_fehl_folge") == 0, "„Nächster“ startet danach wieder neue Versuche")
+        p["_fehl_folge"] = 3
+        p["cur"] = {"titel": "X"}
+        p["_hinten"] = True
+        await h._dc_play_next(p)
+        check(p["cur"] is None and len(p["queue"]) == 6, "dritter Titel ohne Ton -> Anhalten, auch dieser bleibt in der Liste")
+    finally:
+        h._dc_stream_sync, h._dc_start_source, h._dc_np_msg = alt_sync, alt_start, alt_np
+
     # 2) Ton fließt, aber der Bot darf nicht sprechen
     gesagt.clear()
     p, g = setup(speak=False)

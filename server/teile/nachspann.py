@@ -242,7 +242,12 @@ def _bs_heim(quelle: str) -> dict | None:
     j = r.json() if r.status_code == 200 else {"fehler": f"HTTP {r.status_code}"}
     if not isinstance(j, dict) or j.get("fehler") or not j.get("pfad"):
         raise RuntimeError(str((j or {}).get("fehler") or "keine Antwort"))
-    return {**j, "stream": c["url"] + j["pfad"]}
+    # ffmpeg prüft das Zertifikat sonst selbst: Jarvis hat ein eigenes Zertifikat bzw. wird per IP erreicht
+    # -> „certificate verify failed“, kein Ton (Sven 18.12.). Gleiche Regel wie die Brücke oben (verify=not insecure).
+    from urllib.parse import urlsplit  # noqa: PLC0415
+    host = urlsplit(c["url"]).hostname or ""
+    ip = bool(_re.fullmatch(r"[0-9.]+|[0-9a-fA-F:]+", host))
+    return {**j, "stream": c["url"] + j["pfad"], "tls_aus": bool(c["insecure"]) or ip}
 
 
 _dc_heim_fn = _bs_heim

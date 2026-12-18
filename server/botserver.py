@@ -796,7 +796,7 @@ def _dc_np_view(p: dict) -> dict:
             "von": cur.get("von") or "", "spotify": bool(cur.get("spotify")), "pos": round(max(0.0, pos)), "pause": bool(p.get("pause_t")),
             "lautstaerke": p.get("vol", 60), "wiederholen": p.get("loop") or "aus", "kanal": p.get("kanal_name") or "",
             "warteschlange": [{"titel": t.get("titel") or t.get("suche") or "", "dauer": t.get("dauer") or 0, "von": t.get("von") or "",
-                               "spotify": bool(t.get("spotify"))} for t in (p.get("queue") or [])[:100]],
+                               "spotify": bool(t.get("spotify")), "fehl": int(t.get("fehl") or 0)} for t in (p.get("queue") or [])[:100]],
             "anzahl": len(p.get("queue") or []), "laden": p.get("laden") or None,
             "ton": bool(src and src.frames), "fehler": p.get("fehler") or ""}
 
@@ -1555,7 +1555,7 @@ def _dc_heim(s: str, t: dict) -> dict | None:
     print(f"[Discord] YouTube über Home Assistant zuhause: {r.get('titel') or s}", flush=True)
     return {"stream": r["stream"], "headers": {}, "titel": r.get("titel") or t.get("titel") or "", "dauer": r.get("dauer") or t.get("dauer") or 0,
             "url": r.get("url") or s, "bild": r.get("bild") or t.get("bild") or "", "live": bool(r.get("live")),
-            "ueber": "Home Assistant", "heim": s}
+            "ueber": "Home Assistant", "heim": s, "tls_aus": bool(r.get("tls_aus"))}
 
 
 def _dc_yt_sperre(grund: str) -> None:
@@ -1748,6 +1748,10 @@ def _dc_source(discord, info: dict, vol: int, start: float = 0.0, key: str = "x"
         before = "-nostdin -hide_banner -loglevel warning"
         if str(info["stream"]).lower().startswith("http"):
             before += " -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
+        if info.get("tls_aus") and str(info["stream"]).lower().startswith("https"):
+            # Heimweg über Jarvis: eigenes Zertifikat bzw. IP statt Hostname -> ffmpeg würde abbrechen
+            # („certificate verify failed“, Code 251). Die Brücke zu Jarvis prüft das Zertifikat genauso wenig.
+            before += " -tls_verify 0"
         if start > 1:
             before += f" -ss {start:.1f}"
         if hdr:
@@ -1955,6 +1959,8 @@ async def _dc_ton_waechter(p: dict, gen: int, src, info: dict, versuch: int, sof
     vc = g.voice_client if g else None
     if not vc or not vc.is_connected() or vc.is_paused():
         return
+    if src.frames:
+        p["_fehl_folge"] = 0  # Ton fließt: Fehlerserie vorbei
     if sofort and src.frames:
         return
     if sofort and getattr(src, "_gemeldet", False):
@@ -1964,7 +1970,8 @@ async def _dc_ton_waechter(p: dict, gen: int, src, info: dict, versuch: int, sof
     if not src.frames:
         src._gemeldet = True
         log = _dc_ff_log(src)
-        print(f"[Discord] Kein Ton nach {DC_TON_PRUEF_S:.0f} s ({titel}): {log or 'ffmpeg meldet nichts'}", flush=True)
+        print(f"[Discord] Kein Ton nach {warte:.0f} s ({titel}, {info.get('ueber') or ('yt-dlp direkt' if info.get('pipe') else 'direkt')}): "
+              f"{log or 'ffmpeg meldet nichts'}", flush=True)
         seite = cur.get("url") or ""
         weg = info.get("ueber") or ("yt-dlp direkt" if info.get("pipe") else "")
         if info.get("ueber") == "Home Assistant":
@@ -1976,8 +1983,10 @@ async def _dc_ton_waechter(p: dict, gen: int, src, info: dict, versuch: int, sof
             return
         grund = _dc_grund(log) if log else (f"Über {weg} kam kein Ton an." if weg else "ffmpeg bekommt keine Daten von der Quelle.")
         p["fehler"] = f"Kein Ton: {grund}"
-        await _dc_say(p, f"🔇 Kein Ton bei „{titel}“ – Grund: {grund} Ich nehme den nächsten Titel.")
+        await _dc_say(p, f"🔇 Kein Ton bei „{titel}“ – Grund: {grund} Der Titel bleibt in der Liste (hinten), ich nehme den nächsten.")
         p["_skip"] = True
+        p["_hinten"] = True  # Sven (18.12.): Titel ohne Ton nicht aus der Playlist verlieren
+        p["_fehl_folge"] = int(p.get("_fehl_folge") or 0) + 1
         if sofort or not (vc.is_playing() or vc.is_paused()):
             await _dc_play_next(p)  # Quelle ist schon zu Ende: after() kommt nicht mehr
         else:
@@ -1990,6 +1999,26 @@ async def _dc_ton_waechter(p: dict, gen: int, src, info: dict, versuch: int, sof
         await _dc_say(p, f"🔇 {hin}")
 
 
+DC_FEHL_STOPP = 3  # so viele Titel hintereinander ohne Ton: anhalten, Liste behalten
+
+
+async def _dc_pause_fehler(p: dict, vc) -> None:
+    """Mehrere Titel hintereinander ohne Ton: anhalten statt die Liste leer zu spielen. Die Warteschlange bleibt ganz."""
+    p["cur"] = None
+    p["_fehl_folge"] = 0  # „Nächster“ oder /play startet wieder 3 Versuche
+    grund = p.get("fehler") or "unbekannt"
+    p["fehler"] = f"Angehalten: {DC_FEHL_STOPP} Titel hintereinander ohne Ton. Letzter Grund: {grund}"
+    try:
+        if vc and (vc.is_playing() or vc.is_paused()):
+            p["gen"] += 1
+            vc.stop()
+    except Exception:  # noqa: BLE001
+        pass
+    print(f"[Discord] {p['fehler']} ({len(p['queue'])} Titel bleiben in der Liste)", flush=True)
+    await _dc_say(p, f"⏸️ {DC_FEHL_STOPP} Titel hintereinander ohne Ton, ich halte an. Die Liste bleibt ({len(p['queue'])} Titel). "
+                     f"Letzter Grund: {str(grund)[:300]} Mit ⏭️ oder /play geht es weiter.")
+
+
 async def _dc_play_next(p: dict, nachricht: bool = True) -> None:
     """Nächsten Titel der Warteschlange starten (oder denselben bei 'titel', hinten anstellen bei 'liste')."""
     r = _dc_run.get(p["bid"]) or {}
@@ -2000,6 +2029,7 @@ async def _dc_play_next(p: dict, nachricht: bool = True) -> None:
         p["cur"] = None
         return
     prev = p.get("cur")
+    hinten = p.pop("_hinten", False)
     if p.pop("_zurueck", False):  # „Zurück“: aktueller Titel steht schon wieder vorne in der Warteschlange
         prev = None
     elif prev:
@@ -2009,9 +2039,15 @@ async def _dc_play_next(p: dict, nachricht: bool = True) -> None:
         p["queue"].insert(0, prev)
     elif prev and p.get("loop") == "liste":
         p["queue"].append(prev)
+    elif prev and hinten:  # kein Ton: Titel nicht verlieren, hinten wieder anstellen
+        prev["fehl"] = int(prev.get("fehl") or 0) + 1
+        p["queue"].append(prev)
     p["_skip"] = False
+    fehlversuche = int(p.get("_fehl_folge") or 0)
+    if fehlversuche >= DC_FEHL_STOPP and p["queue"]:
+        await _dc_pause_fehler(p, vc)
+        return
     p["fehler"] = ""
-    fehlversuche = 0
     while p["queue"]:
         t = p["queue"].pop(0)
         try:
@@ -2028,12 +2064,14 @@ async def _dc_play_next(p: dict, nachricht: bool = True) -> None:
             p["fehler"] = grund
             print(f"[Discord] {msg}", flush=True)
             fehlversuche += 1
+            p["_fehl_folge"] = fehlversuche
+            t["fehl"] = int(t.get("fehl") or 0) + 1
+            t.pop("_info", None)
+            p["queue"].append(t)  # Sven (18.12.): nicht abspielbare Titel bleiben in der Playlist (hinten)
             await _dc_say(p, f"⚠️ {msg[:400]}")
-            if fehlversuche >= 3 and p["queue"]:  # Ursache liegt am Server (z. B. YouTube blockt): nicht die ganze Playlist durchprobieren
-                n = len(p["queue"])
-                p["queue"].clear()
-                await _dc_say(p, f"⏹️ 3 Titel hintereinander gingen nicht, ich höre auf ({n} weitere übersprungen).")
-                break
+            if fehlversuche >= DC_FEHL_STOPP:  # Ursache liegt am Server (z. B. YouTube blockt): nicht endlos im Kreis probieren
+                await _dc_pause_fehler(p, vc)
+                return
             continue
         if nachricht:
             await _dc_np_msg(p)
@@ -2393,12 +2431,16 @@ async def dc_control(bot: str, aktion: str, wert: float | None = None, gid: int 
             return {"ok": True, "meldung": "Da läuft gerade nichts."}
         return {"fehler": f"„{b.get('name')}“ spielt gerade nichts."}
     if a in ("pauseweiter", "playpause"):
-        a = "weiter" if vc.is_paused() else "pause"
+        a = "weiter" if vc.is_paused() or not vc.is_playing() else "pause"
     if a in ("pause", "anhalten"):
         vc.pause()
         p["pause_t"] = time.time()
         return {"ok": True, "meldung": "Pausiert."}
     if a in ("weiter", "fortsetzen", "resume", "play"):
+        if not p.get("cur") and p.get("queue") and not vc.is_playing():  # nach „angehalten (kein Ton)“: Liste wieder starten
+            p["_fehl_folge"] = 0
+            await _dc_play_next(p)
+            return {"ok": True, "meldung": f"Weiter mit {(p.get('cur') or {}).get('titel') or 'der Liste'}."}
         if p.get("pause_t"):
             p["t0"] += time.time() - p["pause_t"]
         p["pause_t"] = 0.0
@@ -8954,7 +8996,12 @@ def _bs_heim(quelle: str) -> dict | None:
     j = r.json() if r.status_code == 200 else {"fehler": f"HTTP {r.status_code}"}
     if not isinstance(j, dict) or j.get("fehler") or not j.get("pfad"):
         raise RuntimeError(str((j or {}).get("fehler") or "keine Antwort"))
-    return {**j, "stream": c["url"] + j["pfad"]}
+    # ffmpeg prüft das Zertifikat sonst selbst: Jarvis hat ein eigenes Zertifikat bzw. wird per IP erreicht
+    # -> „certificate verify failed“, kein Ton (Sven 18.12.). Gleiche Regel wie die Brücke oben (verify=not insecure).
+    from urllib.parse import urlsplit  # noqa: PLC0415
+    host = urlsplit(c["url"]).hostname or ""
+    ip = bool(_re.fullmatch(r"[0-9.]+|[0-9a-fA-F:]+", host))
+    return {**j, "stream": c["url"] + j["pfad"], "tls_aus": bool(c["insecure"]) or ip}
 
 
 _dc_heim_fn = _bs_heim
