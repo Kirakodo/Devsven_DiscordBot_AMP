@@ -1574,6 +1574,11 @@ def _dc_yt_status() -> dict:
             "sperre_t": int(sp.get("t") or 0), "sperre_mit_cookies": bool(sp.get("cookies")), "gut_t": int(_dc_yt.get("gut_t") or 0)}
 
 
+def _dc_yt_frisch_gesperrt() -> bool:
+    sp = _dc_yt.get("sperre") or {}
+    return bool(sp.get("t")) and time.time() - float(sp["t"]) < 1800 and float(sp["t"]) > float(_dc_yt.get("gut_t") or 0)
+
+
 def _dc_yt_umweg(s: str, t: dict) -> dict | None:
     """YouTube blockt: andere Clients, dann Home Assistant zuhause, dann Spiegel."""
     reihe = list(DC_YT_CLIENTS)
@@ -1607,6 +1612,10 @@ def _dc_stream_sync(t: dict) -> dict:
     gruende = []
     for wo, s in tries:
         ist_yt = wo == "YouTube" or bool(_re.search(r"youtu\.?be", s, _re.I))
+        if ist_yt and _dc_yt_frisch_gesperrt():  # Server gerade gesperrt: nicht erst 6x YouTube fragen, gleich zuhause holen
+            out = _dc_heim(s, t)
+            if out:
+                return out
         try:
             # SoundCloud: viele Treffer sind DRM-geschützt (Go+) -> bis zu 5 Treffer, gesperrte überspringen
             info = _dc_ytdlp_info(s, fehler_ueberspringen=s.startswith("scsearch"),
@@ -1928,8 +1937,17 @@ async def _dc_sprechen_lassen(g, ch) -> None:
                 pass
 
 
-async def _dc_ton_waechter(p: dict, gen: int, src, info: dict, versuch: int) -> None:
-    await asyncio.sleep(DC_TON_PRUEF_S)
+DC_TON_PRUEF_HEIM_S = 40.0  # Heimweg: HA lädt den Titel erst zuhause (notfalls ganz), dann kommt der Ton
+
+
+async def _dc_ton_waechter(p: dict, gen: int, src, info: dict, versuch: int, sofort: bool = False) -> None:
+    warte = 0.0 if sofort else DC_TON_PRUEF_HEIM_S if info.get("ueber") == "Home Assistant" else DC_TON_PRUEF_S
+    for _ in range(int(warte / 2)):  # früher fertig, sobald Ton fließt
+        await asyncio.sleep(min(2.0, warte))
+        if src.frames or p.get("gen") != gen:
+            break
+    else:
+        await asyncio.sleep(max(0.0, warte - 2.0 * int(warte / 2)))
     if p.get("gen") != gen or p.get("pause_t"):
         return
     cl = (_dc_run.get(p["bid"]) or {}).get("client")
@@ -1937,9 +1955,14 @@ async def _dc_ton_waechter(p: dict, gen: int, src, info: dict, versuch: int) -> 
     vc = g.voice_client if g else None
     if not vc or not vc.is_connected() or vc.is_paused():
         return
+    if sofort and src.frames:
+        return
+    if sofort and getattr(src, "_gemeldet", False):
+        return
     cur = p.get("cur") or {}
     titel = cur.get("titel") or cur.get("suche") or "dieser Titel"
     if not src.frames:
+        src._gemeldet = True
         log = _dc_ff_log(src)
         print(f"[Discord] Kein Ton nach {DC_TON_PRUEF_S:.0f} s ({titel}): {log or 'ffmpeg meldet nichts'}", flush=True)
         seite = cur.get("url") or ""
@@ -1955,7 +1978,10 @@ async def _dc_ton_waechter(p: dict, gen: int, src, info: dict, versuch: int) -> 
         p["fehler"] = f"Kein Ton: {grund}"
         await _dc_say(p, f"🔇 Kein Ton bei „{titel}“ – Grund: {grund} Ich nehme den nächsten Titel.")
         p["_skip"] = True
-        vc.stop()  # after() startet den nächsten Titel
+        if sofort or not (vc.is_playing() or vc.is_paused()):
+            await _dc_play_next(p)  # Quelle ist schon zu Ende: after() kommt nicht mehr
+        else:
+            vc.stop()  # after() startet den nächsten Titel
         return
     hin = _dc_sprech_hinweis(g, vc.channel)
     if hin:
@@ -2027,8 +2053,12 @@ async def _dc_start_source(p: dict, vc, info: dict, start: float, versuch: int =
     def _after(err):
         if err:
             print(f"[Discord] Wiedergabe: {err!r}", flush=True)
-        if p["gen"] == gen:  # nur wenn nicht schon ein anderer Titel/Neustart dran ist
-            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_dc_play_next(p)))
+        if p["gen"] != gen:  # schon ein anderer Titel/Neustart dran
+            return
+        if not src.frames and not getattr(src, "_gemeldet", False):  # sofort zu Ende, ohne Ton: nicht still weiter, sondern Ersatzweg/Grund
+            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_dc_ton_waechter(p, gen, src, info, versuch, sofort=True)))
+            return
+        loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_dc_play_next(p)))
 
     if vc.is_playing() or vc.is_paused():
         p["gen"] += 1  # altes after() soll nichts mehr starten
