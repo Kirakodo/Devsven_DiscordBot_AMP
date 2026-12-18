@@ -1223,10 +1223,13 @@ class _DcNichtAbspielbar(RuntimeError):
         self.grund = grund
 
 
-def _dc_ytdlp_info(src: str, flat: bool = False, fehler_ueberspringen: bool = False, clients: list | None = None) -> dict:
+def _dc_ytdlp_info(src: str, flat: bool = False, fehler_ueberspringen: bool = False, clients: list | None = None,
+                   netz: str | None = None) -> dict:
     yt = _fx_ytdlp()
     opts = {"format": "bestaudio/best", "quiet": True, "no_warnings": True, "noprogress": True, "socket_timeout": 20,
             "noplaylist": not flat, "default_search": "ytsearch", "ignoreerrors": fehler_ueberspringen}
+    if netz:  # „0.0.0.0“ = über IPv4, „::“ = über IPv6 (YouTube bindet die Ton-Adresse an die IP, die sie abgefragt hat)
+        opts["source_address"] = netz
     if clients:
         opts["extractor_args"] = {"youtube": {"player_client": list(clients)}}
     rt = _dc_js_runtimes()
@@ -1558,6 +1561,159 @@ def _dc_heim(s: str, t: dict) -> dict | None:
             "ueber": "Home Assistant", "heim": s, "tls_aus": bool(r.get("tls_aus"))}
 
 
+# ---- YouTube autark (Sven 18.12.: Bots sollen ohne Home Assistant laufen) ----
+# So machen es Lavalink/youtube-source und yt-dlp: Adresse mit Cookies + PO-Token holen, Client wechseln, bis YouTube
+# den Ton wirklich liefert (kleine Probe statt blind an ffmpeg), Ton selbst in Stücken (Range) über dieselbe IP laden
+# und bei 403 mitten im Titel die Adresse erneuern. IPv4/IPv6 werden beide probiert, was geht, wird gemerkt.
+DC_YT_NETZE = (None, "0.0.0.0", "::")
+DC_YT_SUCH_S = 45.0  # so lange darf die Suche nach einem Weg mit Ton dauern
+DC_LADE_STUECK = 4 << 20  # 4 MB je Anfrage (wie yt-dlp http_chunk_size)
+
+
+def _dc_ist_gv(out: dict | None) -> bool:
+    return bool(out) and not out.get("live") and bool(_re.search(r"googlevideo\.com/", str(out.get("stream") or "")))
+
+
+def _dc_ton_probe(out: dict, netz: str | None = None) -> int:
+    """Kleine Anfrage auf die Ton-Adresse (wie ffmpeg/der Lader sie stellen): HTTP-Code, 0 = Netzfehler."""
+    try:
+        tr = httpx.HTTPTransport(local_address=netz) if netz else None
+        with httpx.Client(transport=tr, timeout=10.0, follow_redirects=True, headers=out.get("headers") or {}) as c:
+            with c.stream("GET", out["stream"], headers={"Range": "bytes=0-2047"}) as r:
+                return r.status_code
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Discord] Ton-Probe ({netz or 'Standard'}): {str(exc)[:120]}", flush=True)
+        return 0
+
+
+def _dc_yt_ton_suchen(s: str, t: dict, ohne: tuple = ()) -> dict | None:
+    """Client × Netz durchprobieren, bis YouTube dem Server echten Ton liefert. Erfolg wird gemerkt (zuerst probiert)."""
+    ende = time.time() + DC_YT_SUCH_S
+    netze = [_dc_yt.get("netz", None)] + [n for n in DC_YT_NETZE if n != _dc_yt.get("netz", None)]
+    clients = [_dc_yt.get("client")] + [None] + [c for c in DC_YT_CLIENTS if c != _dc_yt.get("client")]
+    gesehen = set(ohne)
+    for netz in netze:
+        for cl in clients:
+            key = (netz, tuple(cl) if cl else None)
+            if key in gesehen or time.time() > ende:
+                continue
+            gesehen.add(key)
+            try:
+                out = _dc_info_aus(_dc_ytdlp_info(s, clients=list(cl) if cl else None, netz=netz), s, t)
+            except Exception as exc:  # noqa: BLE001
+                if "source_address" in str(exc) or "Cannot assign" in str(exc) or "Address family" in str(exc):
+                    break  # dieses Netz gibt es auf dem Server nicht
+                continue
+            if not out:
+                continue
+            if not _dc_ist_gv(out):
+                return out
+            code = _dc_ton_probe(out, netz)
+            print(f"[Discord] YouTube-Weg {'/'.join(cl) if cl else 'Standard'} über {netz or 'Standard-Netz'}: Ton {code or 'Netzfehler'}", flush=True)
+            if 200 <= code < 300:
+                _dc_yt.update(client=tuple(cl) if cl else None, netz=netz, gut_t=time.time())
+                return {**out, "laden": True, "netz": netz, "client": list(cl) if cl else None}
+    return None
+
+
+def _dc_yt_pruefen(out: dict, s: str, t: dict, client=None) -> dict | None:
+    """Liefert YouTube dem Server wirklich Ton? Sonst anderen Client/anderes Netz suchen. None = auf diesem Server nicht."""
+    if not _dc_ist_gv(out):
+        return out
+    netz = _dc_yt.get("netz", None)
+    code = _dc_ton_probe(out, netz)
+    if 200 <= code < 300:
+        return {**out, "laden": True, "netz": netz, "client": list(client) if client else None}
+    print(f"[Discord] YouTube gibt die Ton-Adresse heraus, liefert aber keinen Ton (HTTP {code or 'Netzfehler'}). Suche anderen Weg …", flush=True)
+    _dc_yt_sperre(f"Ton-Adresse liefert HTTP {code or 'Netzfehler'}")
+    return _dc_yt_ton_suchen(s, t, ohne=((netz, tuple(client) if client else None),))
+
+
+def _dc_yt_neue_url(info: dict) -> str:
+    """Für den Lader: Ton-Adresse ist abgelaufen/gesperrt (403 mitten im Titel) -> mit gleichem Client und Netz neu holen."""
+    seite = info.get("url") or ""
+    if not seite:
+        return ""
+    try:
+        neu = _dc_info_aus(_dc_ytdlp_info(seite, clients=info.get("client"), netz=info.get("netz")), seite, {})
+        return (neu or {}).get("stream") or ""
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Discord] Ton-Adresse erneuern: {str(exc)[:150]}", flush=True)
+        return ""
+
+
+class _DcLader:
+    """Lädt den Ton selbst in Stücken (Range) und reicht ihn an ffmpeg weiter, wie Lavalink. Gleiche IP wie die Abfrage,
+    bei 403/410 mitten im Titel neue Adresse. Hat poll()/kill()/stdout wie ein Prozess (für den Zähler)."""
+
+    def __init__(self, info: dict, logf):
+        self.info, self.logf, self._halt, self.rc = info, logf, threading.Event(), None
+        r, w = os.pipe()
+        self.stdout, self._w = os.fdopen(r, "rb"), os.fdopen(w, "wb", buffering=0)
+        threading.Thread(target=self._lauf, daemon=True, name="dc-lader").start()
+
+    def poll(self):
+        return self.rc
+
+    def kill(self) -> None:
+        self._halt.set()
+
+    def _log(self, text: str) -> None:
+        try:
+            self.logf.write((text + "\n").encode("utf-8", "replace"))
+            self.logf.flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _lauf(self) -> None:
+        url, pos, gesamt, neu, fehler = self.info["stream"], 0, None, 0, 0
+        try:
+            tr = httpx.HTTPTransport(local_address=self.info["netz"]) if self.info.get("netz") else None
+            with httpx.Client(transport=tr, timeout=20.0, follow_redirects=True, headers=self.info.get("headers") or {}) as c:
+                while not self._halt.is_set() and (gesamt is None or pos < gesamt):
+                    bis = pos + DC_LADE_STUECK - 1 if gesamt is None else min(pos + DC_LADE_STUECK, gesamt) - 1
+                    try:
+                        with c.stream("GET", url, headers={"Range": f"bytes={pos}-{bis}"}) as r:
+                            if r.status_code in (401, 403, 410) and neu < 3:
+                                neu += 1
+                                self._log(f"Lader: HTTP {r.status_code} bei Byte {pos}, hole neue Ton-Adresse ({neu}/3)")
+                                url = _dc_yt_neue_url(self.info) or url
+                                continue
+                            if r.status_code == 416:
+                                break
+                            if r.status_code >= 400:
+                                self._log(f"Lader: HTTP {r.status_code} bei Byte {pos} (YouTube liefert keinen Ton)")
+                                break
+                            m = _re.search(r"/(\d+)", r.headers.get("content-range", ""))
+                            if m:
+                                gesamt = int(m.group(1))
+                            n = 0
+                            for teil in r.iter_bytes(65536):
+                                if self._halt.is_set():
+                                    break
+                                self._w.write(teil)
+                                n += len(teil)
+                            pos += n
+                            fehler = 0
+                            if r.status_code == 200 or n == 0:
+                                break  # ganze Datei auf einmal bekommen bzw. nichts mehr da
+                    except (BrokenPipeError, ValueError):
+                        break  # ffmpeg/Wiedergabe beendet
+                    except httpx.HTTPError as exc:
+                        fehler += 1
+                        if fehler > 3:
+                            self._log(f"Lader: {str(exc)[:150]}")
+                            break
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"Lader: {str(exc)[:200]}")
+        finally:
+            try:
+                self._w.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self.rc = 0
+
+
 def _dc_yt_sperre(grund: str) -> None:
     """YouTube hat geblockt: merken (Anzeige, Hinweis „Cookies abgelaufen?“)."""
     _dc_yt["sperre"] = {"t": time.time(), "grund": str(grund)[:200], "cookies": (DC_DIR / "cookies.txt").exists(),
@@ -1580,22 +1736,9 @@ def _dc_yt_frisch_gesperrt() -> bool:
 
 
 def _dc_yt_umweg(s: str, t: dict) -> dict | None:
-    """YouTube blockt: andere Clients, dann Home Assistant zuhause, dann Spiegel."""
-    reihe = list(DC_YT_CLIENTS)
-    if _dc_yt.get("client") in reihe:
-        reihe.remove(_dc_yt["client"])
-        reihe.insert(0, _dc_yt["client"])
-    for cl in reihe:
-        try:
-            out = _dc_info_aus(_dc_ytdlp_info(s, clients=list(cl)), s, t)
-            if out:
-                _dc_yt["client"] = cl
-                print(f"[Discord] YouTube über Client {'/'.join(cl)}", flush=True)
-                return out
-        except Exception as exc:  # noqa: BLE001
-            if not _dc_yt_gesperrt(exc):
-                break
-    return _dc_heim(s, t) or _dc_invidious(s, t)
+    """YouTube blockt: andere Clients und Netze (mit Ton-Probe), dann Invidious-Spiegel. Home Assistant erst ganz am Ende
+    (Sven 18.12.: die Bots sollen autark sein, HA nur als Notfall)."""
+    return _dc_yt_ton_suchen(s, t) or _dc_invidious(s, t)
 
 
 def _dc_stream_sync(t: dict) -> dict:
@@ -1609,25 +1752,30 @@ def _dc_stream_sync(t: dict) -> dict:
     tries = [("", src)] if src else [("YouTube", f"ytsearch1:{t.get('suche')}"), ("SoundCloud", f"scsearch5:{t.get('suche')}")]
     if not src and t.get("nur"):
         tries = [x for x in tries if x[0].lower() == t["nur"]]
-    gruende = []
+    gruende, yt_quelle = [], ""
     for wo, s in tries:
         ist_yt = wo == "YouTube" or bool(_re.search(r"youtu\.?be", s, _re.I))
-        if ist_yt and _dc_yt_frisch_gesperrt():  # Server gerade gesperrt: nicht erst 6x YouTube fragen, gleich zuhause holen
-            out = _dc_heim(s, t)
-            if out:
-                return out
+        yt_quelle = yt_quelle or (s if ist_yt else "")
         try:
             # SoundCloud: viele Treffer sind DRM-geschützt (Go+) -> bis zu 5 Treffer, gesperrte überspringen
-            info = _dc_ytdlp_info(s, fehler_ueberspringen=s.startswith("scsearch"),
-                                  clients=list(_dc_yt["client"]) if ist_yt and _dc_yt.get("client") else None)
+            cl = _dc_yt.get("client") if ist_yt else None
+            info = _dc_ytdlp_info(s, fehler_ueberspringen=s.startswith("scsearch"), clients=list(cl) if cl else None,
+                                  netz=_dc_yt.get("netz") if ist_yt else None)
             if s.startswith("scsearch") and "entries" in info and not any(info["entries"] or []):
                 raise RuntimeError("keine frei abspielbare Version (Treffer sind DRM-geschützt oder fehlen)")
             out = _dc_info_aus(info, s, t)
-            if out:
-                if ist_yt:
-                    _dc_yt["gut_t"] = time.time()
+            if out and ist_yt:  # Adresse allein heißt nichts: liefert YouTube diesem Server auch den Ton?
+                seite = out.get("url") or s
+                out = _dc_yt_pruefen(out, seite, t, client=cl) or _dc_invidious(seite, t)
+                if out:
+                    if not out.get("ueber"):
+                        _dc_yt["gut_t"] = time.time()
+                    return out
+                g = "YouTube findet den Titel, liefert diesem Server aber keinen Ton (alle Clients/Netze probiert)."
+            elif out:
                 return out
-            g = "nichts gefunden" if not info else "keine Stream-Adresse"
+            else:
+                g = "nichts gefunden" if not info else "keine Stream-Adresse"
         except Exception as exc:  # noqa: BLE001
             print(f"[Discord] yt-dlp {wo or 'Link'}: {str(exc)[:300]}", flush=True)
             g = _dc_grund(exc)
@@ -1636,8 +1784,12 @@ def _dc_stream_sync(t: dict) -> dict:
                 out = _dc_yt_umweg(s, t)
                 if out:
                     return out
-                g += " Andere YouTube-Zugänge, Home Assistant und Spiegel gingen auch nicht."
+                g += " Andere YouTube-Zugänge und Spiegel gingen auch nicht."
         gruende.append(f"{wo}: {g}" if wo else g)
+    if yt_quelle:  # Notfall: Home Assistant zuhause (nur wenn der Server selbst gar keinen Weg findet)
+        out = _dc_heim(yt_quelle, t)
+        if out:
+            return out
     raise _DcNichtAbspielbar(t.get("titel") or t.get("suche") or src, "; ".join(gruende))
 
 
@@ -1683,14 +1835,20 @@ def _dc_zaehler_kl(discord):
                 self.inner.volume = v
 
             def cleanup(self) -> None:
+                # Ersatzweg (yt-dlp -> ffmpeg): erst yt-dlp beenden und den Schreib-Faden von discord.py auslaufen lassen.
+                # Sonst schreibt er nach cleanup() weiter und stirbt mit „'_MissingSentinel' object has no attribute 'write'“.
+                if self.proc and self.proc.poll() is None:
+                    try:
+                        self.proc.kill()
+                    except Exception:  # noqa: BLE001
+                        pass
+                if self.proc:
+                    th = getattr(getattr(self.inner, "original", self.inner), "_pipe_writer_thread", None)
+                    if th is not None and th.is_alive():
+                        th.join(2.0)
                 try:
                     self.inner.cleanup()
                 finally:
-                    if self.proc and self.proc.poll() is None:
-                        try:
-                            self.proc.kill()
-                        except Exception:  # noqa: BLE001
-                            pass
                     try:
                         self.logf.close()
                     except Exception:  # noqa: BLE001
@@ -1732,7 +1890,12 @@ def _dc_source(discord, info: dict, vol: int, start: float = 0.0, key: str = "x"
     except Exception:  # noqa: BLE001
         pass
     proc = None
-    if info.get("pipe"):  # Ersatzweg: yt-dlp lädt selbst (Header, Cookies, JS-Laufzeit) und reicht den Ton an ffmpeg weiter
+    if info.get("laden") and not info.get("pipe"):  # YouTube: Ton selbst laden (gleiche IP, Stücke, neue Adresse bei 403)
+        proc = _DcLader(info, logf)
+        quelle, pipe = proc.stdout, True
+        before = "-hide_banner -loglevel warning"
+        ss = f" -ss {start:.1f}" if start > 1 else ""
+    elif info.get("pipe"):  # Ersatzweg: yt-dlp lädt selbst (Header, Cookies, JS-Laufzeit) und reicht den Ton an ffmpeg weiter
         cmd = [_sys.executable, "-m", "yt_dlp", "-q", "--no-warnings", "--no-playlist", "-f", "bestaudio/best", "-o", "-"]
         ck = DC_DIR / "cookies.txt"
         if ck.exists():
@@ -1941,11 +2104,13 @@ async def _dc_sprechen_lassen(g, ch) -> None:
                 pass
 
 
+DC_TON_PRUEF_PIPE_S = 25.0  # yt-dlp fragt selbst noch einmal ab (JS-Prüfung, PO-Token): mehr Zeit als ffmpeg direkt
 DC_TON_PRUEF_HEIM_S = 40.0  # Heimweg: HA lädt den Titel erst zuhause (notfalls ganz), dann kommt der Ton
 
 
 async def _dc_ton_waechter(p: dict, gen: int, src, info: dict, versuch: int, sofort: bool = False) -> None:
-    warte = 0.0 if sofort else DC_TON_PRUEF_HEIM_S if info.get("ueber") == "Home Assistant" else DC_TON_PRUEF_S
+    warte = 0.0 if sofort else DC_TON_PRUEF_HEIM_S if info.get("ueber") == "Home Assistant" \
+        else DC_TON_PRUEF_PIPE_S if info.get("pipe") or info.get("laden") else DC_TON_PRUEF_S
     for _ in range(int(warte / 2)):  # früher fertig, sobald Ton fließt
         await asyncio.sleep(min(2.0, warte))
         if src.frames or p.get("gen") != gen:
@@ -1970,17 +2135,50 @@ async def _dc_ton_waechter(p: dict, gen: int, src, info: dict, versuch: int, sof
     if not src.frames:
         src._gemeldet = True
         log = _dc_ff_log(src)
-        print(f"[Discord] Kein Ton nach {warte:.0f} s ({titel}, {info.get('ueber') or ('yt-dlp direkt' if info.get('pipe') else 'direkt')}): "
+        print(f"[Discord] Kein Ton nach {warte:.0f} s ({titel}, {info.get('ueber') or ('yt-dlp direkt' if info.get('pipe') else 'eigener Lader' if info.get('laden') else 'direkt')}): "
               f"{log or 'ffmpeg meldet nichts'}", flush=True)
         seite = cur.get("url") or ""
-        weg = info.get("ueber") or ("yt-dlp direkt" if info.get("pipe") else "")
+        weg = info.get("ueber") or ("yt-dlp direkt" if info.get("pipe") else "YouTube (eigener Lader)" if info.get("laden") else "YouTube direkt" if _re.search(r"googlevideo", str(info.get("stream") or "")) else "")
         if info.get("ueber") == "Home Assistant":
             _dc_yt["heim_fehler"] = "Home Assistant hat keinen Ton geliefert"
-        if versuch == 0 and seite.startswith("http") and not info.get("live") and not cur.get("direkt") and info.get("ueber") in (None, "", "Home Assistant"):
-            await _dc_say(p, f"🔇 Bei „{titel}“ kommt kein Ton an{' über ' + weg if weg else ''}, ich versuche es auf einem anderen Weg …")
-            neu = {k: v for k, v in info.items() if k not in ("ueber", "heim", "_benutzt")}
-            await _dc_start_source(p, vc, {**neu, "pipe": seite}, src.start, versuch=1)
-            return
+        ist_yt = bool(_re.search(r"youtu\.?be", seite, _re.I))
+        if ist_yt and _re.search(r"googlevideo|\b403\b", log or "") and info.get("ueber") != "Home Assistant":
+            _dc_yt_sperre("YouTube liefert dem Server keinen Ton (HTTP 403)")  # nächste Titel: Weg mit Ton-Probe suchen
+        if seite.startswith("http") and not info.get("live") and not cur.get("direkt"):
+            basis = {k: v for k, v in info.items() if k not in ("ueber", "heim", "_benutzt", "pipe", "tls_aus", "laden")}
+            basis["_heim_versucht"] = bool(info.get("_heim_versucht") or info.get("ueber") == "Home Assistant")
+            basis["_pipe_versucht"] = bool(info.get("_pipe_versucht") or info.get("pipe"))
+            basis["_sc_versucht"] = bool(info.get("_sc_versucht") or "soundcloud" in seite)
+            # Reihenfolge (Sven 18.12.: autark, HA nur Notfall): 1. yt-dlp lädt selbst, 2. gleicher Titel von SoundCloud,
+            # 3. Home Assistant zuhause
+            if not basis["_pipe_versucht"]:
+                basis["_pipe_versucht"] = True
+                await _dc_say(p, f"🔇 Bei „{titel}“ kommt kein Ton an{' über ' + weg if weg else ''}, ich versuche es auf einem anderen Weg …")
+                await _dc_start_source(p, vc, {**basis, "pipe": seite}, src.start, versuch=versuch + 1)
+                return
+            such = cur.get("suche") or (f"{cur.get('titel')}" if cur.get("spotify") or cur.get("meta") else "")
+            if ist_yt and such and not basis["_sc_versucht"]:
+                basis["_sc_versucht"] = True
+                try:
+                    sc = await asyncio.to_thread(_dc_stream_sync, {"suche": such, "nur": "soundcloud", "titel": titel})
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[Discord] SoundCloud statt YouTube: {str(exc)[:150]}", flush=True)
+                    sc = None
+                if p.get("gen") != gen:
+                    return
+                if sc:
+                    await _dc_say(p, f"🔁 YouTube liefert „{titel}“ gerade nicht, ich spiele ihn von SoundCloud.")
+                    await _dc_start_source(p, vc, {**basis, **sc, "ueber": "SoundCloud"}, 0.0, versuch=versuch + 1)
+                    return
+            if ist_yt and not basis["_heim_versucht"]:
+                heim = await asyncio.to_thread(_dc_heim, seite, cur)
+                basis["_heim_versucht"] = True
+                if p.get("gen") != gen:  # inzwischen übersprungen/gestoppt
+                    return
+                if heim:
+                    await _dc_say(p, f"🔇 Bei „{titel}“ kommt {'über ' + weg + ' ' if weg else ''}kein Ton an, Notfall: ich hole ihn über Home Assistant zuhause …")
+                    await _dc_start_source(p, vc, {**basis, **heim}, src.start, versuch=versuch + 1)
+                    return
         grund = _dc_grund(log) if log else (f"Über {weg} kam kein Ton an." if weg else "ffmpeg bekommt keine Daten von der Quelle.")
         p["fehler"] = f"Kein Ton: {grund}"
         await _dc_say(p, f"🔇 Kein Ton bei „{titel}“ – Grund: {grund} Der Titel bleibt in der Liste (hinten), ich nehme den nächsten.")
