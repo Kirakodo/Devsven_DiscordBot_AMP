@@ -374,7 +374,7 @@ async def main():
         gesagt.append(text)
     h._dc_say = say
     r = await h.dc_play("spotify playlist chill", bid)
-    check(r.get("fehler") and "Grund:" in r["fehler"] and "Bot-Prüfung" in r["fehler"] and "cookies.txt" in r["fehler"],
+    check(r.get("fehler") and "Grund:" in r["fehler"] and "Bot-Prüfung" in r["fehler"] and "YouTube anmelden" in r["fehler"],
           f"Grund steht in der Meldung: {r.get('fehler')}")
     check(len(versuche) == 3, f"Nach 3 Fehlschlägen hintereinander Schluss ({len(versuche)} versucht)")
     pf = h._dc_find_player(bid)

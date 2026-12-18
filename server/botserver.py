@@ -1193,8 +1193,8 @@ def _dc_grund(exc: BaseException | str) -> str:
     t = _re.sub(r"\x1b\[[0-9;]*m", "", str(exc or "")).strip()
     lo = t.lower()
     if "confirm you" in lo and "bot" in lo or "sign in to confirm" in lo:
-        return ("YouTube blockt den Server (Bot-Prüfung „Sign in to confirm you're not a bot“). Abhilfe: YouTube-Cookies in Jarvis "
-                "hinterlegen (Discord-Bots → Bot-Server → YouTube) oder als youtube_cookies.txt in den Home-Assistant-Ordner /config legen.")
+        return ("YouTube blockt den Server (Bot-Prüfung „Sign in to confirm you're not a bot“). Abhilfe: in Jarvis am PC einmal bei "
+                "YouTube anmelden (Discord-Bots → Bot-Server → YouTube → „Bei YouTube anmelden“), Jarvis holt die Cookies selbst.")
     if "requested format is not available" in lo or "javascript runtime" in lo or "n challenge" in lo or "only images are available" in lo:
         return "YouTube liefert keine Tonspur (JS-Laufzeit Deno/yt-dlp-ejs fehlt oder yt-dlp ist veraltet)."
     if "ffmpeg" in lo and ("not found" in lo or "no such file" in lo or "fehlt" in lo):
@@ -1774,6 +1774,43 @@ def _dc_kanal_hindernis(ch) -> str:
     return ""
 
 
+async def _dc_rechte_reparieren(ch) -> bool:
+    """Sven (18.12.): „Mach das selbst“. Fehlt dem Bot im Sprachkanal „Kanal ansehen“/„Verbinden“, gibt er sie sich selbst
+    (wenn er Rechte verwalten darf), sonst ein anderer eigener Bot im selben Server, der das darf. Nur Lese-/Sprechrechte
+    für genau diesen Bot in genau diesem Kanal."""
+    me = getattr(getattr(ch, "guild", None), "me", None)
+    me_id = getattr(me, "id", None)
+    if me is None or me_id is None:
+        return False
+    helfer = [ch]
+    for r in list(_dc_run.values()):
+        cl = r.get("client")
+        if not cl or getattr(getattr(cl, "user", None), "id", None) == me_id:
+            continue
+        try:
+            c2 = cl.get_channel(ch.id)
+        except Exception:  # noqa: BLE001
+            c2 = None
+        if c2 is not None:
+            helfer.append(c2)
+    for c in helfer:
+        try:
+            p = c.permissions_for(c.guild.me)
+            if not (p.manage_roles or p.administrator):
+                continue
+            ziel = c.guild.get_member(me_id) or await c.guild.fetch_member(me_id)
+            await c.set_permissions(ziel, view_channel=True, connect=True, speak=True,
+                                    reason="Jarvis: Bot braucht Zugang zu seinem Sprachkanal")
+            wer = "selbst" if c is ch else f"über {getattr(c.guild.me, 'display_name', 'anderen Bot')}"
+            print(f"[Discord] Rechte im Sprachkanal „{ch.name}“ für {getattr(me, 'display_name', 'Bot')} gesetzt ({wer}).", flush=True)
+            event(f"Discord: {getattr(me, 'display_name', 'Bot')} hat jetzt „Verbinden“ im Kanal {ch.name} ({wer})")
+            await asyncio.sleep(1.0)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            print(f"[Discord] Rechte setzen in „{ch.name}“: {str(exc)[:150]}", flush=True)
+    return False
+
+
 async def _dc_verbinden(ch):
     """In den Sprachkanal: Verbindung, die nur noch halb da ist (Kanal gesetzt, aber nicht verbunden), erst ganz trennen.
     Sonst hängt move_to() in denselben Kanal bis zur Zeitüberschreitung (TimeoutError im 24/7-Kanal)."""
@@ -1784,6 +1821,8 @@ async def _dc_verbinden(ch):
             await vc.move_to(ch)
         return vc
     grund = _dc_kanal_hindernis(ch)
+    if grund and "Recht" in grund and await _dc_rechte_reparieren(ch):
+        grund = _dc_kanal_hindernis(ch)
     if grund:
         raise _DcKeinZutritt(grund)
     me = getattr(ch.guild, "me", None)
