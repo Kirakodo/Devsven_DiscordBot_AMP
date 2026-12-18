@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/banner.png" alt="Devsven Discord-Bots" width="100%"></p>
+
 # Devsven Discord-Bots (eigener AMP-Server)
 
 Die Discord-Bots aus [Jarvis](https://github.com/Kirakodo/Jarvis_AMP) als eigene AMP-Instanz.
