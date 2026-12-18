@@ -1481,6 +1481,46 @@ def _dc_source(discord, info: dict, vol: int, start: float = 0.0, key: str = "x"
     return _dc_zaehler_kl(discord)(inner, start, log_pfad, logf, proc)
 
 
+async def _dc_verbinden(ch):
+    """In den Sprachkanal: Verbindung, die nur noch halb da ist (Kanal gesetzt, aber nicht verbunden), erst ganz trennen.
+    Sonst hängt move_to() in denselben Kanal bis zur Zeitüberschreitung (TimeoutError im 24/7-Kanal)."""
+    _dc_voice_log()
+    vc = ch.guild.voice_client
+    if vc and vc.is_connected():
+        if vc.channel and vc.channel.id != ch.id:
+            await vc.move_to(ch)
+        return vc
+    if vc:
+        try:
+            await vc.disconnect(force=True)
+        except Exception:  # noqa: BLE001
+            pass
+        await asyncio.sleep(1.0)
+    return await ch.connect(self_deaf=True, timeout=30.0)
+
+
+def _dc_vgrund(exc: BaseException) -> str:
+    if isinstance(exc, asyncio.TimeoutError):
+        return ("Zeitüberschreitung bei der Sprachverbindung (Discord antwortet nicht oder UDP zum Sprachserver ist gesperrt). "
+                "Genaueres steht in den Zeilen [Discord-Ton] der Konsole.")
+    return str(exc)[:200] or repr(exc)
+
+
+def _dc_voice_log() -> None:
+    """Meldungen der Sprachverbindung von discord.py (Schließ-Codes, Wiederverbinden) in der Konsole zeigen."""
+    if _dc_js.get("vlog"):
+        return
+    _dc_js["vlog"] = True
+    import logging as _logging  # noqa: PLC0415
+    hd = _logging.StreamHandler(_sys.stdout)
+    hd.setFormatter(_logging.Formatter("[Discord-Ton] %(message)s"))
+    for name in ("discord.voice_state", "discord.voice_client", "discord.player"):
+        lg = _logging.getLogger(name)
+        lg.setLevel(_logging.INFO)
+        lg.addHandler(hd)
+        lg.propagate = False
+
+
 def _dc_sprech_hinweis(g, ch) -> str:
     """Discord-seitige Gründe, warum man den Bot nicht hört (Recht „Sprechen“, Server-Stumm, Stage-Zuhörer)."""
     me = getattr(g, "me", None)
@@ -1825,13 +1865,9 @@ async def dc_play(query: str, bot: str = "", server: str = "", kanal: str = "", 
     if not tracks:
         return {"fehler": f"Zu „{query}“ habe ich nichts gefunden."}
     try:
-        vc = g.voice_client
-        if vc and vc.channel and vc.channel.id != ch.id:
-            await vc.move_to(ch)
-        elif not vc or not vc.is_connected():
-            vc = await ch.connect(self_deaf=True, timeout=20.0)
+        vc = await _dc_verbinden(ch)
     except Exception as exc:  # noqa: BLE001
-        return {"fehler": f"Ich komme nicht in den Sprachkanal „{ch.name}“: {str(exc)[:200]}"}
+        return {"fehler": f"Ich komme nicht in den Sprachkanal „{ch.name}“: {_dc_vgrund(exc)}"}
     await _dc_sprechen_lassen(g, ch)
     hin = _dc_sprech_hinweis(g, ch)
     if hin:
@@ -2658,16 +2694,14 @@ async def _dc_bleiben(bid: str, warten: float = 0.0) -> None:
         try:
             if vc and vc.channel and vc.channel.id == ch.id and vc.is_connected():
                 return
-            if vc and vc.channel:
+            if vc and vc.channel and vc.is_connected():
                 p = _dc_player.get((b["id"], ch.guild.id)) or {}
                 if p.get("cur") and (vc.is_playing() or vc.is_paused()):
                     return  # spielt gerade woanders: nach der Musik zurück
-                await vc.move_to(ch)
-            else:
-                await ch.connect(self_deaf=True, timeout=20.0)
+            await _dc_verbinden(ch)
             event(f"Discord: {b.get('name')} ist im 24/7-Kanal {ch.name}")
         except Exception as exc:  # noqa: BLE001
-            print(f"[Discord] 24/7-Kanal: {exc!r}", flush=True)
+            print(f"[Discord] 24/7-Kanal {b.get('name')} › {ch.name}: {_dc_vgrund(exc)}", flush=True)
 
 
 async def dc_beitreten(bot: str, kanal: str) -> dict:
@@ -2677,15 +2711,10 @@ async def dc_beitreten(bot: str, kanal: str) -> dict:
     ch = _dc_voice_by_id(cl, kanal)
     if not ch:
         return {"fehler": "Sprachkanal nicht gefunden."}
-    vc = ch.guild.voice_client
     try:
-        if vc and vc.channel:
-            if vc.channel.id != ch.id:
-                await vc.move_to(ch)
-        else:
-            await ch.connect(self_deaf=True, timeout=20.0)
+        await _dc_verbinden(ch)
     except Exception as exc:  # noqa: BLE001
-        return {"fehler": f"Ich komme nicht in „{ch.name}“: {str(exc)[:160]}"}
+        return {"fehler": f"Ich komme nicht in „{ch.name}“: {_dc_vgrund(exc)}"}
     p = _dc_player.get((b["id"], ch.guild.id))
     if p:
         p["kanal_name"] = ch.name

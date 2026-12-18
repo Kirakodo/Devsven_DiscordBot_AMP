@@ -223,6 +223,42 @@ async def main():
     leer.cleanup()
     check(g.voice_client.stopped == 0 and not p["fehler"], "alter Wächter nach Titelwechsel ohne Wirkung")
 
+    # 4b) halbe Verbindung (Kanal gesetzt, aber nicht verbunden) -> erst trennen, dann neu verbinden statt move_to bis Timeout
+    class HalbVC:
+        def __init__(self, ch, ok):
+            self.channel, self.ok, self.log = ch, ok, []
+
+        def is_connected(self):
+            return self.ok
+
+        async def move_to(self, ch):
+            self.log.append("move")
+
+        async def disconnect(self, force=False):
+            self.log.append("trennen")
+            gilde.voice_client = None
+
+    class Gilde:
+        voice_client = None
+
+    gilde = Gilde()
+
+    class VKanal:
+        id, name, guild = 9, "Stammtisch", gilde
+
+        async def connect(self, **kw):
+            gilde.voice_client = HalbVC(self, True)
+            return gilde.voice_client
+
+    k = VKanal()
+    halb = HalbVC(k, False)
+    gilde.voice_client = halb
+    neu = await h._dc_verbinden(k)
+    check(halb.log == ["trennen"] and neu.is_connected(), f"halbe Verbindung wird getrennt und neu aufgebaut ({halb.log})")
+    gleich = await h._dc_verbinden(k)
+    check(gleich is neu and neu.log == [], "verbunden im selben Kanal -> nichts tun (kein move_to)")
+    check("UDP" in h._dc_vgrund(h.asyncio.TimeoutError()), "TimeoutError bekommt einen verständlichen Grund")
+
     # 5) echter Start: Zähler + Wächter hängen an der Wiedergabe, Ansicht zeigt ton/fehler
     p, g = setup()
     p["cur"] = {"titel": "T", "url": ""}
