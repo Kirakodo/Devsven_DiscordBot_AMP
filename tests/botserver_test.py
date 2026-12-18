@@ -318,10 +318,17 @@ async def main():
         should_exit = False
 
     b._server_ref["srv"] = Srv()
+    helfer = b._subprocess.Popen(["sleep", "600"])  # steht für den Token-Helfer (Deno)
+    b._dc_pot_st["proc"] = helfer
     try:
         _beenden_echt(0)
         await asyncio.sleep(0.6)
         check(Srv.should_exit is False and b._server_ref["srv"].should_exit and beendet == [0], "Stop: sauber beenden, sonst nach kurzer Zeit hart")
+        check(helfer.poll() is not None, "Stop beendet den Token-Helfer gleich mit (sonst hängt AMP bei „Stopping“)")
+        sr = Path(os.environ["DCB_DATA_DIR"]) / "stop.req"
+        check(sr.exists(), "Stop hinterlässt stop.req: start.sh startet dann nicht neu")
+        sr.unlink(missing_ok=True)
+        check(alt_max <= 10, f"Notaus spätestens nach 10 s ({alt_max})")
     finally:
         b.os._exit, b.DCB_STOP_MAX = alt_exit, alt_max
         b._server_ref.pop("srv", None)
