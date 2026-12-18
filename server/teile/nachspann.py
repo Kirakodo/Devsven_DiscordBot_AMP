@@ -813,5 +813,185 @@ async def _dca_aktion(bot: str, was: str, w: dict, von: str = "Jarvis") -> dict:
 
 
 
+# ---------------- Eigene Cronjobs (angelegt auf devsven.de › System › Cronjobs, 18.12.2026) ----------------
+# devsven.de schickt beim Abgleich die Liste „cronjobs“ (immer komplett) und „cron_jetzt“ (Knopf „Jetzt ausführen“).
+# Der Bot-Server prüft alle 20 s, welche Jobs in dieser Minute dran sind (Cron mit 5 Teilen, Zeitzone wie die Automatik),
+# und führt sie aus: Art „url“ = Adresse aufrufen (nur https, keine internen Adressen), Art „discord“ = ein Befehl wie
+# von der Discord-Seite (Nachricht, Abspielen, Start/Stopp …). Ergebnisse gehen beim nächsten Abgleich als „cron_laeufe“ zurück.
+import ipaddress as _ipaddress
+import socket as _socket
+
+DCC_DISCORD = {"nachricht", "play", "steuern", "start", "stop", "neustart", "beitreten", "verlassen", "aufraeumen", "rolle", "auto"}
+DCC_METHODEN = ("GET", "POST", "HEAD")
+_dcc_laeuft: set = set()
+
+
+def _dcc_jobs() -> list:
+    j = _kv_get("dcc_jobs", []) or []
+    return [x for x in j if isinstance(x, dict) and x.get("id")]
+
+
+def _dcc_adresse_ok(url: str) -> str:
+    """Leer = in Ordnung, sonst Grund. Nur https und keine Adressen im eigenen Netz (Schutz für AMP-Panel & Co.)."""
+    try:
+        u = urlparse(url)
+    except ValueError:
+        return "Adresse ist ungültig."
+    if u.scheme != "https" or not u.hostname:
+        return "Nur https://-Adressen sind erlaubt."
+    try:
+        infos = _socket.getaddrinfo(u.hostname, u.port or 443, proto=_socket.IPPROTO_TCP)
+    except OSError:
+        return f"Den Namen „{u.hostname}“ finde ich nicht (DNS)."
+    for i in infos:
+        ip = _ipaddress.ip_address(i[4][0])
+        if not ip.is_global or ip.is_multicast:
+            return f"„{u.hostname}“ zeigt auf eine interne Adresse ({ip}) – nicht erlaubt."
+    return ""
+
+
+async def _dcc_url(job: dict) -> dict:
+    url = str(job.get("url") or "").strip()
+    grund = await asyncio.to_thread(_dcc_adresse_ok, url)
+    if grund:
+        return {"ok": False, "meldung": grund}
+    m = str(job.get("methode") or "GET").upper()
+    m = m if m in DCC_METHODEN else "GET"
+    kopf = {"User-Agent": "Devsven-Bot-Server-Cron/1"}
+    for z in str(job.get("kopf") or "").splitlines()[:10]:
+        if ":" in z:
+            k, v = z.split(":", 1)
+            if k.strip():
+                kopf[k.strip()[:60]] = v.strip()[:500]
+    body = str(job.get("body") or "")
+    to = max(5.0, min(300.0, float(job.get("timeout") or 30)))
+    t0 = time.time()
+    try:
+        async with httpx.AsyncClient(timeout=to, follow_redirects=False) as hc:
+            if m == "POST":
+                if body.lstrip().startswith(("{", "[")):
+                    kopf.setdefault("Content-Type", "application/json")
+                elif body:
+                    kopf.setdefault("Content-Type", "application/x-www-form-urlencoded")
+                r = await hc.request(m, url, headers=kopf, content=body.encode("utf-8"))
+            else:
+                r = await hc.request(m, url, headers=kopf)
+    except httpx.TimeoutException:
+        return {"ok": False, "meldung": f"Keine Antwort nach {int(to)} s.", "ms": int((time.time() - t0) * 1000)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "meldung": f"Nicht erreichbar: {str(exc)[:200] or type(exc).__name__}", "ms": int((time.time() - t0) * 1000)}
+    ms = int((time.time() - t0) * 1000)
+    text = ""
+    if m != "HEAD":
+        text = " ".join(r.text[:400].split())[:300]
+    ok = r.status_code < 400
+    return {"ok": ok, "status": r.status_code, "ms": ms, "meldung": (f"HTTP {r.status_code}" + (f" · {text}" if text else ""))[:300]}
+
+
+async def _dcc_discord(job: dict) -> dict:
+    c = job.get("befehl") if isinstance(job.get("befehl"), dict) else {}
+    if str(c.get("aktion") or "") not in DCC_DISCORD:
+        return {"ok": False, "meldung": "Diese Discord-Aktion geht als Cronjob nicht."}
+    c = dict(c, von="Cronjob „" + str(job.get("name") or job.get("id")) + "“")
+    t0 = time.time()
+    r = await _dc_befehl(c)
+    return {"ok": not r.get("fehler") and r.get("ok", True) is not False, "ms": int((time.time() - t0) * 1000),
+            "meldung": str(r.get("fehler") or r.get("meldung") or "Erledigt.")[:300]}
+
+
+async def dcc_ausfuehren(job: dict, wie: str = "plan") -> dict:
+    jid = str(job.get("id"))
+    if jid in _dcc_laeuft:
+        return {"ok": False, "meldung": "Läuft noch vom letzten Mal."}
+    _dcc_laeuft.add(jid)
+    t = time.time()
+    try:
+        r = await (_dcc_discord(job) if job.get("art") == "discord" else _dcc_url(job))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Cron] {jid}: {exc!r}", flush=True)
+        r = {"ok": False, "meldung": f"Fehler: {str(exc)[:200]}"}
+    finally:
+        _dcc_laeuft.discard(jid)
+    lauf = {"job": jid, "t": int(t), "wie": wie, "ok": bool(r.get("ok")), "status": r.get("status"), "ms": r.get("ms"), "meldung": r.get("meldung", "")}
+    q = _kv_get("dcc_laeufe", []) or []
+    q.append(lauf)
+    _kv_set("dcc_laeufe", q[-300:])
+    return lauf
+
+
+async def _dcc_tick() -> None:
+    now = _dca_now()
+    slot = now.replace(second=0, microsecond=0)
+    zuletzt = _kv_get("dcc_zuletzt", {}) or {}
+    neu = False
+    for job in _dcc_jobs():
+        jid = str(job["id"])
+        if not job.get("an", True) or float(zuletzt.get(jid) or 0) >= slot.timestamp():
+            continue
+        if not _dca_cron_ok(str(job.get("cron") or ""), slot):
+            continue
+        zuletzt[jid] = slot.timestamp()
+        neu = True
+        asyncio.create_task(dcc_ausfuehren(job, "plan"))
+    if neu:
+        _kv_set("dcc_zuletzt", {k: v for k, v in zuletzt.items() if any(str(j["id"]) == k for j in _dcc_jobs())})
+
+
+async def _dcc_loop() -> None:
+    while True:
+        await asyncio.sleep(20)
+        try:
+            await _dcc_tick()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[Cron] Planer: {exc!r}", flush=True)
+
+
+@app.on_event("startup")
+async def _dcc_startup() -> None:
+    if os.environ.get("JARVIS_DISCORD_OFF"):
+        return
+    asyncio.create_task(_dcc_loop())
+
+
+_dcc_prev_raus = _dca_sync_raus
+
+
+def _dca_sync_raus() -> dict:  # noqa: F811 - + Ergebnisse der Cronjobs
+    out = _dcc_prev_raus()
+    out["cron_kann"] = 1
+    q = (_kv_get("dcc_laeufe", []) or [])[:150]
+    if q:
+        out["cron_laeufe"] = q
+    return out
+
+
+_dcc_prev_rein = _dca_sync_rein
+
+
+async def _dca_sync_rein(j: dict, raus: dict) -> None:  # noqa: F811 - + Cronjobs von devsven.de
+    await _dcc_prev_rein(j, raus)
+    n = len(raus.get("cron_laeufe") or [])
+    if n:
+        _kv_set("dcc_laeufe", (_kv_get("dcc_laeufe", []) or [])[n:])
+    if isinstance(j.get("cronjobs"), list):
+        jobs = []
+        for x in j["cronjobs"][:200]:
+            if isinstance(x, dict) and str(x.get("id") or "").strip():
+                jobs.append({k: x.get(k) for k in ("id", "name", "an", "cron", "art", "url", "methode", "kopf", "body", "timeout", "befehl")})
+        _kv_set("dcc_jobs", jobs)
+    for c in j.get("cron_jetzt") or []:
+        if not isinstance(c, dict) or not str(c.get("id") or "").strip():
+            continue
+        cid = str(c["id"])[:40]
+        fertig = _kv_get("dcc_fertig", []) or []
+        if cid in fertig:
+            continue
+        _kv_set("dcc_fertig", (fertig + [cid])[-300:])
+        job = next((x for x in _dcc_jobs() if str(x["id"]) == str(c.get("job"))), None)
+        if job:
+            asyncio.create_task(dcc_ausfuehren(job, "hand"))
+
+
+
 if __name__ == "__main__":
     main()

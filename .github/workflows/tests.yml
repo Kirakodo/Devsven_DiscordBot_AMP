@@ -42,6 +42,8 @@ jobs:
         env:
           JARVIS_REPO: jarvis
         run: python tests/zusammen_test.py
+      - name: Eigene Cronjobs (devsven.de › System › Cronjobs)
+        run: python tests/cronjobs_test.py
       - name: Start- und Installationsskripte
         run: bash -n server/start.sh && bash -n server/install.sh
       - name: AMP-Stop hängt nie (Stop, Kill, TERM, Hilfsprozesse)
