@@ -8038,6 +8038,18 @@ _OFFEN = {"/health", "/favicon.ico"}
 UMZUG_SECRETS = ("discord_bots", "spotify_client_id", "spotify_refresh_token", "github_token", "systems", "ki")
 UMZUG_KV_PRE = ("discord_", "dca_", "dcx_")
 UMZUG_KV = ("user_name",)
+
+# devsven.de soll sehen, wo die Bots laufen: beim Abgleich (sync) schickt der Bot-Server
+# quelle/version/jarvis mit. discord_jarvis.php darf die Felder ignorieren (ältere Seite).
+_dc_dsv_jarvis = _dc_dsv
+
+
+async def _dc_dsv(aktion: str, **kw) -> dict:
+    if aktion == "sync":
+        kw.setdefault("quelle", "botserver")
+        kw.setdefault("version", BOT_VERSION)
+        kw.setdefault("jarvis", {"online": bool(_jv.get("online")), "seit": int(_jv.get("t") or 0)})
+    return await _dc_dsv_jarvis(aktion, **kw)
 _fails: dict[str, list] = {}
 
 

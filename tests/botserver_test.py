@@ -220,6 +220,25 @@ async def main():
     check(_re.match(rx.replace("(?<", "(?P<"), "Discord-Bot-Server bereit: https://1.2.3.4:8790"), "Bereit-Meldung passt zur AMP-Regel")
     check("App.ExitString=stop" in kvp and "App.HasWriteableConsole=True" in kvp, "Stopp über Konsole")
 
+    # devsven.de sieht beim Abgleich, dass der Bot-Server die Bots betreibt
+    gesendet = []
+
+    async def _fake_dsv(aktion, **kw):
+        gesendet.append((aktion, kw))
+        return {"bots": [], "befehle": []}
+    alt = b._dc_dsv_jarvis
+    b._dc_dsv_jarvis = _fake_dsv
+    b._jv["online"] = False
+    try:
+        await b.dc_dsv_sync()
+    except Exception as exc:  # Rest des Abgleichs ist nicht Thema dieses Tests
+        print("     (Abgleich danach:", type(exc).__name__, exc, ")")
+    b._dc_dsv_jarvis = alt
+    kw = gesendet[0][1] if gesendet else {}
+    check(gesendet and gesendet[0][0] == "sync" and kw.get("quelle") == "botserver" and kw.get("version") == b.BOT_VERSION
+          and kw.get("jarvis", {}).get("online") is False, f"Abgleich meldet Bot-Server + Jarvis-Zustand: {kw.get('quelle')}, {kw.get('jarvis')}")
+    gesendet.clear()
+
     await c.aclose()
     print()
     print("Alles OK" if not fehler else f"{len(fehler)} Fehler:\n- " + "\n- ".join(fehler))
