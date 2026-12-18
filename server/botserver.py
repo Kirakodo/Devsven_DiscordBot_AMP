@@ -9105,16 +9105,33 @@ _server_ref: dict = {}
 _EXIT = {"code": 0}
 
 
-DCB_STOP_MAX = 12.0  # Sekunden: so lange darf das Beenden höchstens dauern (AMP „Stop“ soll nicht ewig hängen)
+DCB_STOP_MAX = 6.0  # Sekunden: so lange darf das Beenden höchstens dauern (AMP „Stop“ soll nicht ewig hängen)
+
+
+def _dcb_pot_aus() -> None:
+    """Token-Helfer (Deno) mit beenden, sonst wartet AMP beim Stoppen auf ihn."""
+    pr = _dc_pot_st.get("proc")
+    if pr is not None and pr.poll() is None:
+        try:
+            pr.kill()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _dcb_beenden(code: int) -> None:
     _EXIT["code"] = code
     srv = _server_ref.get("srv")
+    if code == 0:  # gewolltes Beenden (AMP „Stop“): start.sh startet dann nicht neu, auch wenn AMP hart beendet
+        try:
+            (Path(os.environ.get("DCB_DATA_DIR") or ".") / "stop.req").write_text(str(time.time()), encoding="ascii")
+        except Exception:  # noqa: BLE001
+            pass
+    _dcb_pot_aus()
 
     def _notaus():  # hängt etwas (Sprachverbindung, yt-dlp im Hilfs-Thread, offene Verbindung): hart beenden
         time.sleep(DCB_STOP_MAX)
         print(f"Bot-Server beendet (nach {int(DCB_STOP_MAX)} s hart beendet).", flush=True)
+        _dcb_pot_aus()
         os._exit(code)
 
     threading.Thread(target=_notaus, daemon=True, name="notaus").start()
@@ -9201,6 +9218,7 @@ def main() -> None:
         await srv.serve()
     asyncio.run(_run())
     print("Bot-Server beendet.", flush=True)
+    _dcb_pot_aus()
     os._exit(_EXIT["code"])  # nicht auf Hilfs-Threads warten (yt-dlp, Token-Helfer)
 
 
