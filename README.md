@@ -27,6 +27,14 @@ Auf devsven.de ist nichts hochzuladen: der Bot-Server gleicht die Seite selbst a
 | Fragen an die Bots | Jarvis (voller Jarvis für Besitzer) | eigene KI des Bot-Servers |
 | Pushes, Gelerntes ins Gehirn | sofort an Jarvis | gesammelt, kommt nach |
 
+## Tickets
+
+1. devsven.de → Inhalte → Discord-Bots → Automatik → Einmal-Aktion **🪄 Ticketsystem einrichten**: Kanal für den Knopf wählen (z. B. `#support`). Legt Kategorie „Tickets“, Rolle „Ticket-Team“ und `#ticket-protokoll` an und postet den Ticket-Knopf.
+2. Wer helfen soll, bekommt die Rolle **Ticket-Team**.
+3. Bearbeiten in Discord oder auf devsven.de → **Interface → Tickets**: Verlauf, Antworten (gehen als Nachricht in den Ticket-Kanal), Zuweisen, Priorität, Schließen, Wieder öffnen.
+
+Für den Verlauf muss im Discord Developer Portal der **Message Content Intent** an sein.
+
 ## Bedienen
 
 - **Jarvis:** Fenster Discord-Bots wie gewohnt, oder per Sprache („Spiel Get Lucky im Discord“, „Wie geht es dem Bot-Server?“).

@@ -8454,5 +8454,272 @@ def main() -> None:
     _sys.exit(_EXIT["code"])
 
 
+import hashlib
+
+# ---------------- Tickets im Interface von devsven.de (/Interface/Tickets) ----------------
+# Jede Nachricht in einem offenen Ticket-Kanal geht als Verlauf an devsven.de (kv dct_verlauf, nach dem Abgleich gekürzt).
+# devsven.de schickt „ticket_befehle“ (antworten, schliessen, oeffnen, zuweisen, prio, verlauf). Jeder Befehl läuft genau einmal;
+# das Ergebnis geht als „ticket_erledigt“ zurück. Antworten aus dem Interface tragen DCT_FUSS und werden nicht doppelt gespiegelt.
+DCT_FUSS = "Antwort über devsven.de"
+DCT_PRIO = {"niedrig": "⚪", "normal": "🔵", "hoch": "🟠", "dringend": "🔴"}
+DCT_FELDER = ("nr", "bid", "gid", "server", "ch", "uid", "name", "kat", "offen", "t", "zu", "zu_von", "bewertung", "quelle", "web_id",
+              "zugewiesen", "prio", "nachrichten", "wieder")
+
+
+def _dct_msg(t: dict, msg, befehl: str = "") -> dict:
+    emb = []
+    for e in getattr(msg, "embeds", None) or []:
+        x = " · ".join(s for s in (getattr(e, "title", "") or "", getattr(e, "description", "") or "") if s).strip()
+        if x:
+            emb.append(x[:1900])
+    anh = [{"name": str(getattr(a, "filename", "") or "Datei")[:120], "url": str(getattr(a, "url", "") or ""),
+            "bild": str(getattr(a, "content_type", "") or "").startswith("image/")} for a in (getattr(msg, "attachments", None) or [])]
+    au = msg.author
+    ts = getattr(msg, "created_at", None)
+    return {"nr": int(t["nr"]), "mid": str(msg.id), "von": str(getattr(au, "display_name", "") or getattr(au, "name", ""))[:80],
+            "uid": str(getattr(au, "id", "")), "bot": bool(getattr(au, "bot", False)), "text": str(msg.content or "")[:3900],
+            "embeds": emb[:3], "anhaenge": anh[:10], "t": ts.timestamp() if ts else time.time(), "befehl": befehl}
+
+
+def _dct_add(items: list) -> None:
+    if not items:
+        return
+    q = _kv_get("dct_verlauf", []) or []
+    q.extend(items)
+    _kv_set("dct_verlauf", q[-1500:])
+
+
+def _dct_ist_eigene(cl, msg) -> bool:
+    me = getattr(cl, "user", None)
+    if not me or getattr(msg.author, "id", None) != me.id:
+        return False
+    return any(getattr(getattr(e, "footer", None), "text", "") == DCT_FUSS for e in (msg.embeds or []))
+
+
+_dct_prev_msg = _DCA_EV["message"]
+
+
+async def _dct_ev_message(b, cl, msg):
+    try:
+        t = _dca_ticket_by_ch(msg.channel.id) if getattr(msg, "guild", None) else None
+        if t and t.get("offen") and not _dct_ist_eigene(cl, msg):
+            _dct_add([_dct_msg(t, msg)])
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Discord] Ticket-Verlauf: {exc!r}", flush=True)
+    return await _dct_prev_msg(b, cl, msg)
+
+
+_DCA_EV["message"] = _dct_ev_message
+
+
+def _dct_view(nr: int):
+    discord = _dc_lib()
+    v = discord.ui.View(timeout=None)
+    v.add_item(discord.ui.Button(custom_id=f"dca:tk:zu:{nr}", label="Ticket schließen", emoji="🔒", style=discord.ButtonStyle.danger))
+    return v
+
+
+async def _dct_befehl(c: dict) -> dict:
+    """Ein Befehl aus /Interface/Tickets."""
+    discord = _dc_lib()
+    was = str(c.get("was") or "")
+    nr = int(_re.sub(r"\D", "", str(c.get("nr") or "0")) or 0)
+    von = str(c.get("von") or "devsven.de").strip()[:60] or "devsven.de"
+    t = next((x for x in _dca_tickets() if x.get("nr") == nr), None)
+    if not t:
+        return {"fehler": f"Ticket #{nr} gibt es nicht."}
+    b = next((x for x in _dc_bots() if x["id"] == t.get("bid")), None) or _dc_bot("")
+    if not b:
+        return {"fehler": "Kein Bot für dieses Ticket."}
+    cl = _dca_client(b)
+    g = cl.get_guild(int(t["gid"])) if str(t.get("gid") or "").isdigit() else None
+    if not g:
+        return {"fehler": "Der Discord-Server des Tickets ist nicht erreichbar."}
+    ch = g.get_channel(int(t["ch"])) if str(t.get("ch") or "").isdigit() else None
+    if was == "oeffnen":
+        if t.get("offen") and ch:
+            return {"ok": True, "meldung": f"Ticket #{nr} ist schon offen."}
+        m = g.get_member(int(t["uid"])) if str(t.get("uid") or "").isdigit() else None
+        ch, team = await _dca_ticket_kanal(b, g, f"ticket-{nr:04d}-{t.get('name') or 'wieder'}", m, str(t.get("kat") or ""))
+        t.update(ch=str(ch.id), offen=True, wieder=time.time())
+        t.pop("zu", None)
+        _dca_ticket_save(t)
+        wer = " ".join(x for x in ((m.mention if m else ""), (team.mention if team else "")) if x)
+        await ch.send(f"{wer}\n🔓 **Ticket #{nr} · {t.get('kat')}** wurde von {von} über devsven.de wieder geöffnet.".strip(), view=_dct_view(nr))
+        _dca_log(b, g, "tickets", f"Ticket #{nr} wieder geöffnet (devsven.de): {ch.mention}", von)
+        return {"ok": True, "meldung": f"Ticket #{nr} ist wieder offen: #{ch.name}", "ch": str(ch.id)}
+    if not t.get("offen") or not ch:
+        return {"fehler": f"Ticket #{nr} ist nicht offen."}
+    if was == "schliessen":
+        grund = str(c.get("grund") or "").strip()[:300]
+        r = await dca_ticket_close(b, nr, None, f"über devsven.de von {von}" + (f": {grund}" if grund else ""))
+        if r.get("ok"):
+            t2 = next((x for x in _dca_tickets() if x.get("nr") == nr), None)
+            if t2:
+                t2["zu_von"] = von
+                _dca_ticket_save(t2)
+        return r
+    if was == "antworten":
+        text = str(c.get("text") or "").strip()[:3900]
+        if not text:
+            return {"fehler": "Leere Antwort."}
+        em = discord.Embed(description=text, color=0x3FB6FF)
+        em.set_author(name=f"{von} · devsven.de")
+        em.set_footer(text=DCT_FUSS)
+        ping = f"<@{t['uid']}>" if c.get("erwaehnen") and str(t.get("uid") or "").isdigit() else None
+        m = await ch.send(content=ping, embed=em)
+        e = _dct_msg(t, m, str(c.get("id") or ""))
+        e.update(von=von, text=text, embeds=[], web=True)
+        _dct_add([e])
+        if t.get("web_id"):
+            _dca_web_antwort(t, von, text)
+        return {"ok": True, "meldung": f"Antwort in Ticket #{nr} gesendet.", "mid": str(m.id)}
+    if was == "zuweisen":
+        an = str(c.get("an") or "").strip()[:60]
+        t["zugewiesen"] = an
+        _dca_ticket_save(t)
+        await ch.send(f"📌 Ticket #{nr} ist jetzt bei **{an}**." if an else f"📌 Ticket #{nr}: Zuweisung aufgehoben.")
+        return {"ok": True, "meldung": f"Ticket #{nr}: " + (f"zugewiesen an {an}." if an else "Zuweisung aufgehoben.")}
+    if was == "prio":
+        p = str(c.get("prio") or "normal")
+        if p not in DCT_PRIO:
+            return {"fehler": "Priorität: niedrig, normal, hoch oder dringend."}
+        t["prio"] = p
+        _dca_ticket_save(t)
+        await ch.send(f"{DCT_PRIO[p]} Priorität von Ticket #{nr}: **{p}**")
+        return {"ok": True, "meldung": f"Ticket #{nr}: Priorität {p}."}
+    if was == "verlauf":
+        items = []
+        async for m in ch.history(limit=500, oldest_first=True):
+            items.append(_dct_msg(t, m))
+        _dct_add(items)
+        return {"ok": True, "meldung": f"Ticket #{nr}: {len(items)} Nachrichten geholt."}
+    return {"fehler": f"Unbekannter Ticket-Befehl „{was}“."}
+
+
+_dct_prev_raus = _dca_sync_raus
+
+
+def _dca_sync_raus() -> dict:  # noqa: F811 - + Ticket-Verlauf, volle Ticketliste (bei Änderung), Ergebnisse der Ticket-Befehle
+    out = _dct_prev_raus()
+    v = (_kv_get("dct_verlauf", []) or [])[:150]
+    if v:
+        out["ticket_verlauf"] = v
+    tk = [{k: t.get(k) for k in DCT_FELDER} for t in _dca_tickets()[-300:]]
+    h = hashlib.md5(_json.dumps(tk, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+    if h != _dc_sync.get("dct_hash") or time.time() - float(_dc_sync.get("dct_t") or 0) > 300:
+        out["tickets_voll"] = tk
+        out["_dct_hash"] = h
+    er = (_kv_get("dct_erledigt", []) or [])[:100]
+    if er:
+        out["ticket_erledigt"] = er
+    return out
+
+
+_dct_prev_rein = _dca_sync_rein
+
+
+async def _dca_sync_rein(j: dict, raus: dict) -> None:  # noqa: F811 - + Ticket-Befehle aus /Interface/Tickets
+    await _dct_prev_rein(j, raus)
+    for k, n in (("dct_verlauf", len(raus.get("ticket_verlauf") or [])), ("dct_erledigt", len(raus.get("ticket_erledigt") or []))):
+        if n:
+            _kv_set(k, (_kv_get(k, []) or [])[n:])
+    if "_dct_hash" in raus:
+        _dc_sync["dct_hash"] = raus["_dct_hash"]
+        _dc_sync["dct_t"] = time.time()
+    for c in j.get("ticket_befehle") or []:
+        if not isinstance(c, dict) or not str(c.get("id") or "").strip():
+            continue
+        cid = str(c["id"])[:40]
+        fertig = _kv_get("dct_fertig", []) or []
+        if cid in fertig:
+            continue
+        try:
+            r = await _dct_befehl(c)
+        except Exception as exc:  # noqa: BLE001
+            r = {"fehler": str(exc)[:300]}
+        _kv_set("dct_fertig", (fertig + [cid])[-500:])
+        er = _kv_get("dct_erledigt", []) or []
+        er.append({"id": cid, "nr": c.get("nr"), "was": c.get("was"), **r, "t": time.time()})
+        _kv_set("dct_erledigt", er[-300:])
+
+
+# ---------------- Tickets einfach einstellen: klare Felder + „Ticketsystem einrichten“ mit einem Klick ----------------
+DCA_BEREICHE["tickets"]["text"] = ("So geht's: 1) Unten bei Einmal-Aktionen „🪄 Ticketsystem einrichten“ – legt Kategorie, Team-Rolle und "
+                                   "Protokoll-Kanal an und postet den Ticket-Knopf. 2) Leute ins Team (Rolle geben). 3) Tickets bearbeiten "
+                                   "in Discord oder auf devsven.de → Interface → Tickets (Verlauf, Antworten, Zuweisen, Priorität).")
+for _f in DCA_BEREICHE["tickets"]["felder"]:
+    _f.setdefault("hilfe", {"an": "Aus = der Ticket-Knopf öffnet keine neuen Tickets.",
+                            "kategorie": "Hier entstehen die privaten Ticket-Kanäle. Leer = Kategorie „Tickets“ wird angelegt.",
+                            "team": "Wer diese Rolle hat, sieht alle Tickets und darf sie schließen.",
+                            "kategorien": "Je Zeile eine Art. Erscheint als Auswahl am Ticket-Knopf.",
+                            "log_kanal": "Nach dem Schließen landet hier der Verlauf als Datei. Am besten ein Kanal nur fürs Team.",
+                            "web": "Fehlermeldungen aus devsven.de werden automatisch zu Tickets.",
+                            "web_kanal": "Optional: hier kommt ein Hinweis, wenn eine neue Fehlermeldung eintrifft."}.get(_f["k"], ""))
+
+DCA_AKTIONEN.insert(0, {"id": "ticket_einrichten", "name": "Ticketsystem einrichten", "icon": "🪄", "paket": "9A",
+                        "rechte": ["manage_channels", "manage_roles", "send_messages"],
+                        "felder": [{"k": "kanal", "typ": "kanal", "name": "Wo der Ticket-Knopf hin soll (z. B. #support)", "pflicht": True},
+                                   {"k": "team", "typ": "text", "name": "Team-Rolle (gibt es sie nicht, wird sie angelegt)", "std": "Ticket-Team"},
+                                   {"k": "arten", "typ": "liste", "name": "Ticket-Arten (je Zeile)", "std": ["App-Fehler", "Firmware", "Frage"]},
+                                   {"k": "text", "typ": "textarea", "name": "Text am Knopf",
+                                    "std": "Brauchst du Hilfe? Wähle die Art und es öffnet sich ein privates Ticket nur für dich und das Team."}]})
+DCA_AKT.update({a["id"]: a for a in DCA_AKTIONEN})
+
+
+async def dct_einrichten(b: dict, g, w: dict) -> dict:
+    """Alles für Tickets in einem Schritt: Kategorie, Team-Rolle, Protokoll-Kanal, Einstellungen, Ticket-Knopf."""
+    discord = _dc_lib()
+    if g is None:
+        return {"fehler": "Kein Discord-Server gefunden."}
+    ziel = _dca_ch(g, str(w.get("kanal") or ""))
+    if not ziel:
+        return {"fehler": "Den Kanal für den Ticket-Knopf finde ich nicht."}
+    c = _dca_cfg(b)["tickets"]
+    schritte = []
+    tname = str(w.get("team") or "Ticket-Team").strip()[:90] or "Ticket-Team"
+    team = _dca_rolle(g, c["team"]) or _dca_rolle(g, tname)
+    if not team:
+        team = await g.create_role(name=tname, mentionable=True, reason="Ticketsystem einrichten")
+        schritte.append(f"Rolle @{team.name} angelegt")
+    cat = _dca_ch(g, c["kategorie"], "kategorie") or next((x for x in g.categories if _pc_norm(x.name) == "tickets"), None)
+    if not cat:
+        cat = await g.create_category("Tickets", reason="Ticketsystem einrichten")
+        schritte.append("Kategorie „Tickets“ angelegt")
+    log = _dca_ch(g, c["log_kanal"])
+    if not log:
+        ow = {g.default_role: discord.PermissionOverwrite(view_channel=False),
+              g.me: discord.PermissionOverwrite(view_channel=True, send_messages=True, attach_files=True),
+              team: discord.PermissionOverwrite(view_channel=True, read_message_history=True)}
+        log = await g.create_text_channel("ticket-protokoll", category=cat, overwrites=ow, reason="Ticketsystem einrichten")
+        schritte.append("Kanal #ticket-protokoll angelegt (nur Team)")
+    arten = _dca_wert({"typ": "liste"}, w.get("arten")) or c["kategorien"] or ["Frage"]
+    _dca_set(b["id"], "tickets", {"an": True, "team": f"<@&{team.id}>", "kategorie": f"<#{cat.id}>", "log_kanal": f"<#{log.id}>", "kategorien": arten})
+    r = await dca_ticket_panel(_dc_bot(b["id"]) or b, g, f"<#{ziel.id}>", str(w.get("text") or ""))
+    if r.get("fehler"):
+        return r
+    schritte.append(f"Ticket-Knopf in #{ziel.name} gepostet")
+    _dca_log(b, g, "tickets", "Ticketsystem eingerichtet: " + ", ".join(schritte), "devsven.de", posten=False)
+    return {"ok": True, "meldung": "Ticketsystem fertig: " + ", ".join(schritte) + ". Bearbeiten: devsven.de → Interface → Tickets."}
+
+
+_dct_prev_aktion = _dca_aktion
+
+
+async def _dca_aktion(bot: str, was: str, w: dict, von: str = "Jarvis") -> dict:  # noqa: F811 - + Ticketsystem einrichten
+    if was != "ticket_einrichten":
+        return await _dct_prev_aktion(bot, was, w, von)
+    try:
+        b = _dca_bot_by_any(bot)
+        cl = _dca_client(b)
+        return await dct_einrichten(b, _dca_g_for(cl, dict(w or {})), dict(w or {}))
+    except RuntimeError as exc:
+        return {"fehler": str(exc)[:300]}
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Discord] Ticketsystem einrichten: {exc!r}", flush=True)
+        return {"fehler": f"Ging nicht: {str(exc)[:200]}"}
+
+
+
 if __name__ == "__main__":
     main()
