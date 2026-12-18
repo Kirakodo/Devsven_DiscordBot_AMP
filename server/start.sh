@@ -46,21 +46,35 @@ self_update() {
 }
 
 PID=""
+# Reste aufräumen: Token-Helfer (Deno) läuft sonst weiter und AMP bleibt bei „Stopping“ hängen
+aufraeumen() { pkill -KILL -f "main.ts --port 4416" 2>/dev/null || true; }
 stop_all() {
-  [[ -n "$PID" ]] && kill -TERM "$PID" 2>/dev/null && wait "$PID" 2>/dev/null
+  touch data/stop.req
+  [[ -n "$PID" ]] && kill -TERM "$PID" 2>/dev/null && { sleep 5; kill -KILL "$PID" 2>/dev/null; } &
+  [[ -n "$PID" ]] && wait "$PID" 2>/dev/null
+  aufraeumen
   echo "Bot-Server ist beendet."
   exit 0
 }
-trap stop_all TERM INT
+trap stop_all TERM INT HUP
 
 exec 3<&0   # Konsole an den Dienst durchreichen (Hintergrund-Jobs bekaemen sonst /dev/null)
 FAILS=0
+rm -f data/stop.req
+aufraeumen
 while :; do
   T=$SECONDS
   .venv/bin/python -I app/server/botserver.py <&3 &
   PID=$!
   wait "$PID"; RC=$?
   PID=""
+  aufraeumen
+  # Gewollt gestoppt (Konsole „stop“/AMP Stop) oder von außen hart beendet (Kill = 137, TERM = 143): nicht neu starten
+  if [[ -f data/stop.req || $RC == 137 || $RC == 143 ]]; then
+    rm -f data/stop.req
+    echo "Bot-Server ist beendet (Code $RC)."
+    exit 0
+  fi
   if [[ $RC == 42 && -f data/selfupdate.req ]]; then
     self_update
     exec bash "$R/app/server/start.sh"
