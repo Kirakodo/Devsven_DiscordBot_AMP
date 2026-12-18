@@ -790,15 +790,15 @@ def _dc_np_view(p: dict) -> dict:
     if not p:
         return {}
     cur = p.get("cur") or {}
-    pos = 0.0
-    if cur and p.get("t0"):
-        pos = (p.get("pause_t") or time.time()) - p["t0"]
+    pos = _dc_pos(p) if cur else 0.0
+    src = p.get("_src")
     return {"titel": cur.get("titel") or "", "url": cur.get("url") or "", "dauer": cur.get("dauer") or 0, "bild": cur.get("bild") or "",
             "von": cur.get("von") or "", "spotify": bool(cur.get("spotify")), "pos": round(max(0.0, pos)), "pause": bool(p.get("pause_t")),
             "lautstaerke": p.get("vol", 60), "wiederholen": p.get("loop") or "aus", "kanal": p.get("kanal_name") or "",
             "warteschlange": [{"titel": t.get("titel") or t.get("suche") or "", "dauer": t.get("dauer") or 0, "von": t.get("von") or "",
                                "spotify": bool(t.get("spotify"))} for t in (p.get("queue") or [])[:100]],
-            "anzahl": len(p.get("queue") or []), "laden": p.get("laden") or None}
+            "anzahl": len(p.get("queue") or []), "laden": p.get("laden") or None,
+            "ton": bool(src and src.frames), "fehler": p.get("fehler") or ""}
 
 
 def _dc_split(text: str, n: int = 1900) -> list[str]:
@@ -1093,7 +1093,8 @@ def _dc_grund(exc: BaseException | str) -> str:
         return "Video nicht verfügbar (privat, gelöscht oder im Land gesperrt)."
     if "yt-dlp ließ sich nicht installieren" in lo:
         return t[:200]
-    if "timed out" in lo or "timeout" in lo or "name resolution" in lo or "getaddrinfo" in lo:
+    if "timed out" in lo or "timeout" in lo or "name resolution" in lo or "getaddrinfo" in lo or "connection refused" in lo \
+            or "connection reset" in lo or "network is unreachable" in lo:
         return "Keine Verbindung zur Quelle (Zeitüberschreitung/Netz)."
     t = _re.sub(r"^(?:ERROR:\s*)?(?:\[[^\]]+\]\s*(?:[\w-]+:\s*)?)?", "", t)
     return t[:200] or "unbekannter Fehler"
@@ -1370,25 +1371,180 @@ def _dc_p(bid: str, gid: int) -> dict:
     return p
 
 
-def _dc_source(discord, info: dict, vol: int, start: float = 0.0):
+# Ton-Wächter: Der Player zählt die Ton-Frames, die wirklich an Discord gehen (20 ms je Frame). Die Position im Fenster
+# kommt daraus (nicht aus der Uhr), und nach DC_TON_PRUEF_S Sekunden ohne Frame gibt es einen Grund statt Stille.
+DC_TON_PRUEF_S = 8.0
+_DC_ZKL: dict = {}
+
+
+def _dc_zaehler_kl(discord):
+    kl = _DC_ZKL.get("k")
+    if kl is None:
+        class _DcZaehler(discord.AudioSource):
+            def __init__(self, inner, start: float, log_pfad, logf, proc=None):
+                self.inner, self.start, self.frames, self.log_pfad, self.logf, self.proc = inner, start, 0, log_pfad, logf, proc
+
+            def read(self) -> bytes:
+                d = self.inner.read()
+                if d:
+                    self.frames += 1
+                return d
+
+            def is_opus(self) -> bool:
+                return self.inner.is_opus()
+
+            @property
+            def volume(self):  # nur wenn die innere Quelle Lautstärke kann (PCMVolumeTransformer)
+                return self.inner.volume
+
+            @volume.setter
+            def volume(self, v):
+                self.inner.volume = v
+
+            def cleanup(self) -> None:
+                try:
+                    self.inner.cleanup()
+                finally:
+                    if self.proc and self.proc.poll() is None:
+                        try:
+                            self.proc.kill()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    try:
+                        self.logf.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+        kl = _DC_ZKL["k"] = _DcZaehler
+    return kl
+
+
+def _dc_pos(p: dict) -> float:
+    """Wiedergabe-Position in Sekunden: aus den gesendeten Ton-Frames, sonst aus der Uhr."""
+    src = p.get("_src")
+    if src is not None and p.get("_src_gen") == p.get("gen"):
+        return src.start + src.frames * 0.02
+    if p.get("t0"):
+        return max(0.0, (p.get("pause_t") or time.time()) - p["t0"])
+    return 0.0
+
+
+def _dc_ff_log(src) -> str:
+    """Letzte Zeilen, die ffmpeg/yt-dlp für diese Wiedergabe geschrieben haben."""
+    try:
+        src.logf.flush()
+        t = Path(src.log_pfad).read_text(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        return ""
+    zeilen = [z.strip() for z in t.splitlines() if z.strip()]
+    return " | ".join(zeilen[-4:])[:600]
+
+
+def _dc_source(discord, info: dict, vol: int, start: float = 0.0, key: str = "x"):
     ff = _ffmpeg() or "ffmpeg"
-    hdr = "".join(f"{k}: {v}\r\n" for k, v in (info.get("headers") or {}).items() if k.lower() in ("user-agent", "referer", "cookie", "origin"))
-    before = "-nostdin -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
-    if start > 1:
-        before += f" -ss {start:.1f}"
-    if hdr:
-        before += ' -headers "' + hdr.replace('"', "") + '"'
+    DC_DIR.mkdir(parents=True, exist_ok=True)
+    log_pfad = DC_DIR / f"ton-{_re.sub(r'[^0-9A-Za-z_-]', '', key)[:60] or 'x'}.log"
+    logf = open(log_pfad, "wb")  # noqa: SIM115 (schließt der Zähler)
     v = max(0, min(200, int(vol))) / 100
     try:
         if not discord.opus.is_loaded():
             discord.opus._load_default()
     except Exception:  # noqa: BLE001
         pass
+    proc = None
+    if info.get("pipe"):  # Ersatzweg: yt-dlp lädt selbst (Header, Cookies, JS-Laufzeit) und reicht den Ton an ffmpeg weiter
+        cmd = [_sys.executable, "-m", "yt_dlp", "-q", "--no-warnings", "--no-playlist", "-f", "bestaudio/best", "-o", "-"]
+        ck = DC_DIR / "cookies.txt"
+        if ck.exists():
+            cmd += ["--cookies", str(ck)]
+        for name, o in (_dc_js_runtimes() or {}).items():
+            cmd += ["--js-runtimes", f"{name}:{o.get('path')}" if o.get("path") else name]
+        proc = _subprocess.Popen(cmd + [info["pipe"]], stdout=_subprocess.PIPE, stderr=logf)
+        quelle, pipe = proc.stdout, True
+        before = "-hide_banner -loglevel warning"
+        ss = f" -ss {start:.1f}" if start > 1 else ""
+    else:
+        hdr = "".join(f"{k}: {v_}\r\n" for k, v_ in (info.get("headers") or {}).items() if k.lower() in ("user-agent", "referer", "cookie", "origin"))
+        before = "-nostdin -hide_banner -loglevel warning"
+        if str(info["stream"]).lower().startswith("http"):
+            before += " -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
+        if start > 1:
+            before += f" -ss {start:.1f}"
+        if hdr:
+            before += ' -headers "' + hdr.replace('"', "") + '"'
+        quelle, pipe, ss = info["stream"], False, ""
     if discord.opus.is_loaded():  # Lautstärke live ändern
-        src = discord.FFmpegPCMAudio(info["stream"], executable=ff, before_options=before, options="-vn")
-        return discord.PCMVolumeTransformer(src, volume=v)
-    # Ohne libopus: ffmpeg kodiert selbst (Lautstärke per Filter, Änderung startet an gleicher Stelle neu)
-    return discord.FFmpegOpusAudio(info["stream"], executable=ff, before_options=before, options=f"-vn -af volume={v:.2f}", bitrate=128)
+        inner = discord.PCMVolumeTransformer(discord.FFmpegPCMAudio(quelle, executable=ff, pipe=pipe, before_options=before,
+                                                                    options="-vn" + ss, stderr=logf), volume=v)
+    else:  # Ohne libopus: ffmpeg kodiert selbst (Lautstärke per Filter, Änderung startet an gleicher Stelle neu)
+        inner = discord.FFmpegOpusAudio(quelle, executable=ff, pipe=pipe, before_options=before,
+                                        options=f"-vn{ss} -af volume={v:.2f}", bitrate=128, stderr=logf)
+    return _dc_zaehler_kl(discord)(inner, start, log_pfad, logf, proc)
+
+
+def _dc_sprech_hinweis(g, ch) -> str:
+    """Discord-seitige Gründe, warum man den Bot nicht hört (Recht „Sprechen“, Server-Stumm, Stage-Zuhörer)."""
+    me = getattr(g, "me", None)
+    if not me or not ch:
+        return ""
+    try:
+        perms = ch.permissions_for(me)
+        if not perms.speak:
+            return (f"Mir fehlt im Sprachkanal „{ch.name}“ das Recht „Sprechen“. In Discord: Kanal → Kanal bearbeiten → "
+                    "Berechtigungen → Rolle des Bots → „Sprechen“ erlauben.")
+    except Exception:  # noqa: BLE001
+        pass
+    vs = getattr(me, "voice", None)
+    if vs and getattr(vs, "mute", False):
+        return "Ich bin auf dem Server stummgeschaltet. In Discord: Rechtsklick auf den Bot → „Server-Stummschaltung“ aufheben."
+    if vs and getattr(vs, "suppress", False):
+        return f"„{ch.name}“ ist eine Stage und ich bin nur Zuhörer. In Discord: den Bot zum Sprecher machen."
+    return ""
+
+
+async def _dc_sprechen_lassen(g, ch) -> None:
+    """In einer Stage selbst Sprecher werden (geht, wenn der Bot „Mitglieder stummschalten“ darf)."""
+    me = getattr(g, "me", None)
+    vs = getattr(me, "voice", None) if me else None
+    if vs and getattr(vs, "suppress", False):
+        try:
+            await me.edit(suppress=False)
+        except Exception:  # noqa: BLE001
+            try:
+                await me.request_to_speak()
+            except Exception:  # noqa: BLE001
+                pass
+
+
+async def _dc_ton_waechter(p: dict, gen: int, src, info: dict, versuch: int) -> None:
+    await asyncio.sleep(DC_TON_PRUEF_S)
+    if p.get("gen") != gen or p.get("pause_t"):
+        return
+    cl = (_dc_run.get(p["bid"]) or {}).get("client")
+    g = cl.get_guild(p["gid"]) if cl else None
+    vc = g.voice_client if g else None
+    if not vc or not vc.is_connected() or vc.is_paused():
+        return
+    cur = p.get("cur") or {}
+    titel = cur.get("titel") or cur.get("suche") or "dieser Titel"
+    if not src.frames:
+        log = _dc_ff_log(src)
+        print(f"[Discord] Kein Ton nach {DC_TON_PRUEF_S:.0f} s ({titel}): {log or 'ffmpeg meldet nichts'}", flush=True)
+        seite = cur.get("url") or ""
+        if versuch == 0 and seite.startswith("http") and not info.get("live") and not cur.get("direkt"):
+            await _dc_say(p, f"🔇 Bei „{titel}“ kommt kein Ton an, ich versuche es auf einem anderen Weg …")
+            await _dc_start_source(p, vc, {**info, "pipe": seite}, src.start, versuch=1)
+            return
+        grund = _dc_grund(log) if log else "ffmpeg bekommt keine Daten von der Quelle."
+        p["fehler"] = f"Kein Ton: {grund}"
+        await _dc_say(p, f"🔇 Kein Ton bei „{titel}“ – Grund: {grund} Ich nehme den nächsten Titel.")
+        p["_skip"] = True
+        vc.stop()  # after() startet den nächsten Titel
+        return
+    hin = _dc_sprech_hinweis(g, vc.channel)
+    if hin:
+        p["fehler"] = hin
+        print(f"[Discord] Ton läuft, aber: {hin}", flush=True)
+        await _dc_say(p, f"🔇 {hin}")
 
 
 async def _dc_play_next(p: dict, nachricht: bool = True) -> None:
@@ -1445,7 +1601,7 @@ async def _dc_play_next(p: dict, nachricht: bool = True) -> None:
         await _dc_say(p, "Warteschlange ist leer. Sag `/play` für mehr Musik.")
 
 
-async def _dc_start_source(p: dict, vc, info: dict, start: float) -> None:
+async def _dc_start_source(p: dict, vc, info: dict, start: float, versuch: int = 0) -> None:
     discord = _dc_lib()
     p["gen"] += 1
     gen = p["gen"]
@@ -1461,7 +1617,10 @@ async def _dc_start_source(p: dict, vc, info: dict, start: float) -> None:
         p["gen"] += 1  # altes after() soll nichts mehr starten
         gen = p["gen"]
         vc.stop()
-    vc.play(_dc_source(discord, info, p["vol"], start), after=_after)
+    src = _dc_source(discord, info, p["vol"], start, key=f"{p['bid']}-{p['gid']}")
+    p["_src"], p["_src_gen"] = src, gen
+    vc.play(src, after=_after)
+    asyncio.ensure_future(_dc_ton_waechter(p, gen, src, info, versuch))
 
 
 async def _dc_say(p: dict, text: str):
@@ -1673,6 +1832,10 @@ async def dc_play(query: str, bot: str = "", server: str = "", kanal: str = "", 
             vc = await ch.connect(self_deaf=True, timeout=20.0)
     except Exception as exc:  # noqa: BLE001
         return {"fehler": f"Ich komme nicht in den Sprachkanal „{ch.name}“: {str(exc)[:200]}"}
+    await _dc_sprechen_lassen(g, ch)
+    hin = _dc_sprech_hinweis(g, ch)
+    if hin:
+        return {"fehler": hin}
     p = _dc_p(b["id"], g.id)
     p["kanal_name"] = ch.name
     rest = merker.get("rest")
@@ -1790,7 +1953,7 @@ async def dc_control(bot: str, aktion: str, wert: float | None = None, gid: int 
         if hasattr(src, "volume"):
             src.volume = p["vol"] / 100
         elif p.get("cur") and p["cur"].get("_info") and not p["cur"]["_info"].get("live"):
-            pos = (p.get("pause_t") or time.time()) - p["t0"]
+            pos = _dc_pos(p)
             await _dc_start_source(p, vc, p["cur"]["_info"], pos)
         return {"ok": True, "meldung": f"Lautstärke {p['vol']} %.", "lautstaerke": p["vol"]}
     if a in ("zufall", "shuffle", "mischen"):
@@ -1834,7 +1997,7 @@ async def dc_control(bot: str, aktion: str, wert: float | None = None, gid: int 
         info = cur.get("_info") or {}
         if not cur or info.get("live"):
             return {"fehler": "Bei diesem Titel kann ich nicht spulen."}
-        pos = (p.get("pause_t") or time.time()) - p["t0"]
+        pos = _dc_pos(p)
         neu = max(0.0, pos + float(wert or 0))
         if cur.get("dauer"):
             neu = min(neu, max(0.0, float(cur["dauer"]) - 2))
