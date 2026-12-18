@@ -8653,7 +8653,7 @@ _dc_dsv_jarvis = _dc_dsv
 async def _dc_dsv(aktion: str, **kw) -> dict:
     if aktion == "sync":
         kw.setdefault("quelle", "botserver")
-        kw.setdefault("version", BOT_VERSION)
+        kw.setdefault("version", bot_version())
         kw.setdefault("jarvis", {"online": bool(_jv.get("online")), "seit": int(_jv.get("t") or 0)})
     return await _dc_dsv_jarvis(aktion, **kw)
 _fails: dict[str, list] = {}
@@ -8691,7 +8691,7 @@ async def _zugang(request: Request, call_next):
 
 @app.get("/health")
 async def dcb_health():
-    return {"ok": True, "dienst": "discord-bot-server", "version": BOT_VERSION}
+    return {"ok": True, "dienst": "discord-bot-server", "version": bot_version()}
 
 
 def dcb_status() -> dict:
@@ -8702,7 +8702,7 @@ def dcb_status() -> dict:
         bots.append({"id": b["id"], "name": b.get("name"), "typ": DC_ROLLEN.get(b.get("rolle"), b.get("rolle")), "status": _dc_status(b["id"]),
                      "fehler": r.get("fehler", ""), "server": len(getattr(cl, "guilds", []) or []) if cl else 0})
     spielt = [p for p in _dc_player.values() if p.get("cur")]
-    return {"ok": True, "version": BOT_VERSION, "bots": bots, "spielt": len(spielt),
+    return {"ok": True, "version": bot_version(), "stand": BOT_VERSION[:7], "bots": bots, "spielt": len(spielt),
             "jarvis": {"url": _jv_conf()["url"], "online": _jv["online"], "fehler": _jv["fehler"], "t": _jv["t"],
                        "warteschlange": len(_kv_get("jarvis_warteschlange", []) or [])},
             "devsven": {"verbunden": bool(_dsv_sys()), "ok": _dc_sync.get("ok"), "fehler": _dc_sync.get("fehler"), "t": _dc_sync.get("t")},
@@ -8715,7 +8715,7 @@ async def dcb_start_seite():
     s = dcb_status()
     zeilen = "".join(f"<li>{_html.escape(str(b['name']))} ({_html.escape(str(b['typ']))}): <b>{_html.escape(b['status'])}</b></li>" for b in s["bots"])
     return HTMLResponse(f"<!doctype html><meta charset=utf-8><title>Discord-Bot-Server</title><body style='font-family:sans-serif;background:#0b1220;color:#dde'>"
-                        f"<h2>Discord-Bot-Server</h2><p>Version {BOT_VERSION} · Jarvis {'online' if s['jarvis']['online'] else 'nicht erreichbar'}"
+                        f"<h2>Discord-Bot-Server</h2><p>Version {bot_version()} · Jarvis {'online' if s['jarvis']['online'] else 'nicht erreichbar'}"
                         f" · devsven.de {'verbunden' if s['devsven']['verbunden'] else 'nicht verbunden'}</p><ul>{zeilen or '<li>Noch keine Bots</li>'}</ul>"
                         "<p>Steuern über Jarvis (Fenster Discord-Bots) oder devsven.de (Inhalte → Discord-Bots).</p></body>")
 
@@ -8888,7 +8888,7 @@ async def _jv_loop() -> None:
         try:
             if _jv_conf()["url"]:
                 yt = _dc_yt_status()
-                r = await _jv_call("ping", status={"version": BOT_VERSION, "bots": dcb_status()["bots"], "yt": yt},
+                r = await _jv_call("ping", status={"version": bot_version(), "bots": dcb_status()["bots"], "yt": yt},
                                    yt_hash=_kv_get("yt_hash", "") if yt.get("cookies") else "")
                 if r:
                     if r.get("yt_cookies"):
@@ -8917,9 +8917,62 @@ async def _upd_neu() -> str:
     return sha if _re.match(r"^[0-9a-f]{40}$", sha or "") else ""
 
 
+# Versionsnummer X.Y.N statt Commit-Kürzel (wie Jarvis): X.Y in version-basis.txt, N zählt jeden Merge auf main,
+# der Workflow version-tag.yml setzt das Tag vX.Y.N. Hier: Stand -> Nummer über die Tags (Platte als Zwischenspeicher).
+VTAGS_CACHE = DATA_DIR / "version_tags.json"
+_vtags: dict = {"map": None, "t": 0.0}
+
+
+def _vtags_map() -> dict:
+    if _vtags["map"] is None:
+        try:
+            _vtags["map"] = dict(_json.loads(VTAGS_CACHE.read_text(encoding="utf-8")).get("map") or {})
+        except (OSError, ValueError, AttributeError, TypeError):
+            _vtags["map"] = {}
+    return _vtags["map"]
+
+
+async def _vtags_refresh() -> None:
+    _vtags_map()
+    if time.time() - _vtags["t"] < 300:
+        return
+    _vtags["t"] = time.time()
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as c:
+            r = await c.get(f"https://api.github.com/repos/{DCB_REPO}/git/matching-refs/tags/v",
+                            headers={"Accept": "application/vnd.github+json", "User-Agent": "DiscordBotServer"})
+        if r.status_code != 200:
+            return
+        m = {}
+        for x in r.json() or []:
+            name, sha = str(x.get("ref", "")).rsplit("/", 1)[-1], str((x.get("object") or {}).get("sha", ""))
+            if _re.fullmatch(r"v\d+\.\d+\.\d+", name) and _re.fullmatch(r"[0-9a-f]{40}", sha):
+                m[sha] = name[1:]
+        if m:
+            _vtags["map"] = m
+            VTAGS_CACHE.parent.mkdir(parents=True, exist_ok=True)
+            VTAGS_CACHE.write_text(_json.dumps({"t": int(time.time()), "map": m}), encoding="utf-8")
+    except (httpx.HTTPError, ValueError, OSError):
+        pass
+
+
+def _vname(sha: str) -> str:
+    """Lesbare Version zu einem Stand ("1.0.3"), sonst das Commit-Kürzel."""
+    sha = (sha or "").strip()
+    if not sha or sha == "dev":
+        return sha
+    m = _vtags_map()
+    return m.get(sha) or next((v for k, v in m.items() if len(sha) >= 7 and k.startswith(sha)), "") or sha[:7]
+
+
+def bot_version() -> str:
+    """Version dieses Bot-Servers für Anzeigen (Status, Jarvis, devsven, Konsole)."""
+    return _vname(BOT_VERSION)
+
+
 def dcb_update_anfordern(sha: str, grund: str) -> None:
     (DATA_DIR / "selfupdate.req").write_text(f"{sha}\n{grund}\n", encoding="utf-8")
-    event(f"Update auf {sha[:7]} ({grund}): Bots stoppen kurz und starten neu.")
+    event(f"Update auf {_vname(sha)} ({grund}): Bots stoppen kurz und starten neu.")
     _dcb_beenden(42)
 
 
@@ -8928,6 +8981,7 @@ async def _upd_loop() -> None:
     while True:
         try:
             sha = await _upd_neu()
+            await _vtags_refresh()
             _upd.update(t=time.time(), fehler="")
             if sha and BOT_VERSION not in ("dev", sha[:12]) and not sha.startswith(BOT_VERSION):
                 if _upd["neu"] != sha:
@@ -9029,6 +9083,7 @@ async def _dcb_startup() -> None:
         return
     asyncio.create_task(_jv_loop())
     asyncio.create_task(_upd_loop())
+    asyncio.create_task(_vtags_refresh())
     if _sys.stdin and not _sys.stdin.isatty() and os.environ.get("DCB_KONSOLE", "1") == "1":
         threading.Thread(target=_konsole_lesen, args=(asyncio.get_running_loop(),), daemon=True).start()
 
@@ -9084,7 +9139,7 @@ def main() -> None:
     _server_ref["srv"] = srv
     _bot_key()
     gen = not len(_env("DCB_KEY", "").strip()) >= 16
-    print(f"Version {BOT_VERSION} | Bots: {len(_dc_bots())} | Jarvis: {_jv_conf()['url'] or 'noch nicht verbunden'}", flush=True)
+    print(f"Version {bot_version()} | Bots: {len(_dc_bots())} | Jarvis: {_jv_conf()['url'] or 'noch nicht verbunden'}", flush=True)
     if gen:
         print("Schlüssel für Jarvis: in der Konsole „schluessel“ eingeben (oder in AMP unter Bot-Server → Schlüssel selbst festlegen).", flush=True)
 
