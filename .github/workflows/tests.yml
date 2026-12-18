@@ -44,3 +44,6 @@ jobs:
         run: python tests/zusammen_test.py
       - name: Start- und Installationsskripte
         run: bash -n server/start.sh && bash -n server/install.sh
+      - name: AMP-Stop hängt nie (Stop, Kill, TERM, Hilfsprozesse)
+        timeout-minutes: 3
+        run: bash tests/stop_test.sh

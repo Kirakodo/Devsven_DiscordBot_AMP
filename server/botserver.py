@@ -1172,7 +1172,8 @@ def _dc_pot_lauf() -> None:
                 _dc_pot_st["proc"] = _subprocess.Popen(
                     [deno, "run", "--allow-env", "--allow-net", "--allow-ffi=.", "--allow-read=.", "../src/main.ts",
                      "--port", str(DC_POT_PORT), "--host", "127.0.0.1"],
-                    cwd=srv / "node_modules", env=env, stdout=log, stderr=_subprocess.STDOUT)
+                    cwd=srv / "node_modules", env=env, stdout=log, stderr=_subprocess.STDOUT, stdin=_subprocess.DEVNULL)
+                __import__("atexit").register(lambda pr=_dc_pot_st["proc"]: pr.poll() is None and pr.kill())  # nie als Rest übrig lassen (AMP „Stopping“)
                 for _ in range(90):
                     time.sleep(1)
                     if _dc_pot_ok():
