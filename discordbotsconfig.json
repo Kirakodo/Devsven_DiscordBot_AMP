@@ -1,0 +1,152 @@
+[
+    {
+        "DisplayName": "Schluessel",
+        "Category": "Bot-Server",
+        "Subcategory": "Zugang:lock:1",
+        "Description": "Schluessel, mit dem Jarvis den Bot-Server steuert (mindestens 16 Zeichen). Leer: wird einmal erzeugt, anzeigen mit dem Konsolenbefehl schluessel.",
+        "Keywords": "key",
+        "FieldName": "Key",
+        "InputType": "password",
+        "ParamFieldName": "Key",
+        "IncludeInCommandLine": false,
+        "DefaultValue": "",
+        "EnumValues": {}
+    },
+    {
+        "DisplayName": "Jarvis-Adresse",
+        "Category": "Bot-Server",
+        "Subcategory": "Zugang:lock:1",
+        "Description": "Optional: Adresse von Jarvis, z. B. https://jarvis.example.de:8765. Leer: wird beim Umzug aus Jarvis automatisch eingetragen.",
+        "Keywords": "jarvisurl",
+        "FieldName": "JarvisUrl",
+        "InputType": "text",
+        "ParamFieldName": "JarvisUrl",
+        "IncludeInCommandLine": false,
+        "DefaultValue": "",
+        "EnumValues": {}
+    },
+    {
+        "DisplayName": "Eigene Adressen",
+        "Category": "Bot-Server",
+        "Subcategory": "Zugang:lock:1",
+        "Description": "Optional: Domain(s) oder IP(s), unter denen der Bot-Server erreichbar ist (nur fuer die Anzeige in der Konsole).",
+        "Keywords": "publichost",
+        "FieldName": "PublicHost",
+        "InputType": "text",
+        "ParamFieldName": "PublicHost",
+        "IncludeInCommandLine": false,
+        "DefaultValue": "",
+        "EnumValues": {}
+    },
+    {
+        "DisplayName": "KI-Anbieter",
+        "Category": "Bot-Server",
+        "Subcategory": "KI ohne Jarvis:psychology:2",
+        "Description": "Nur wenn Jarvis aus ist und keine KI aus Jarvis uebernommen wurde: Name des Anbieters (nur Anzeige).",
+        "Keywords": "kianbieter",
+        "FieldName": "KiAnbieter",
+        "InputType": "text",
+        "ParamFieldName": "KiAnbieter",
+        "IncludeInCommandLine": false,
+        "DefaultValue": "custom",
+        "EnumValues": {}
+    },
+    {
+        "DisplayName": "KI-Adresse",
+        "Category": "Bot-Server",
+        "Subcategory": "KI ohne Jarvis:psychology:2",
+        "Description": "OpenAI-kompatible Adresse, z. B. https://api.openai.com/v1 oder https://generativelanguage.googleapis.com/v1beta/openai. Leer: KI-Zugaenge kommen beim Umzug aus Jarvis.",
+        "Keywords": "kiurl",
+        "FieldName": "KiUrl",
+        "InputType": "text",
+        "ParamFieldName": "KiUrl",
+        "IncludeInCommandLine": false,
+        "DefaultValue": "",
+        "EnumValues": {}
+    },
+    {
+        "DisplayName": "KI-Schluessel",
+        "Category": "Bot-Server",
+        "Subcategory": "KI ohne Jarvis:psychology:2",
+        "Description": "API-Schluessel fuer die KI-Adresse.",
+        "Keywords": "kikey",
+        "FieldName": "KiKey",
+        "InputType": "password",
+        "ParamFieldName": "KiKey",
+        "IncludeInCommandLine": false,
+        "DefaultValue": "",
+        "EnumValues": {}
+    },
+    {
+        "DisplayName": "KI-Modell",
+        "Category": "Bot-Server",
+        "Subcategory": "KI ohne Jarvis:psychology:2",
+        "Description": "Modellname, z. B. gpt-4o-mini oder gemini-2.5-flash.",
+        "Keywords": "kimodell",
+        "FieldName": "KiModell",
+        "InputType": "text",
+        "ParamFieldName": "KiModell",
+        "IncludeInCommandLine": false,
+        "DefaultValue": "",
+        "EnumValues": {}
+    },
+    {
+        "DisplayName": "Selbst-Update",
+        "Category": "Bot-Server",
+        "Subcategory": "System:settings:3",
+        "Description": "Bot-Server laedt neue Versionen im Hintergrund, wenn gerade keine Musik laeuft (sonst nachts um 4 Uhr).",
+        "Keywords": "autoupdate",
+        "FieldName": "AutoUpdate",
+        "InputType": "enum",
+        "ParamFieldName": "AutoUpdate",
+        "IncludeInCommandLine": false,
+        "DefaultValue": "1",
+        "EnumValues": {
+            "1": "An",
+            "0": "Aus"
+        }
+    },
+    {
+        "DisplayName": "Zeitzone",
+        "Category": "Bot-Server",
+        "Subcategory": "System:settings:3",
+        "Description": "Fuer geplante Nachrichten, Events und Oeffnungszeiten.",
+        "Keywords": "timezone",
+        "FieldName": "Timezone",
+        "InputType": "text",
+        "ParamFieldName": "Timezone",
+        "IncludeInCommandLine": false,
+        "DefaultValue": "Europe/Berlin",
+        "EnumValues": {}
+    },
+    {
+        "DisplayName": "Log-Level",
+        "Category": "Bot-Server",
+        "Subcategory": "System:settings:3",
+        "Description": "Wie ausfuehrlich der Webserver loggt.",
+        "Keywords": "loglevel",
+        "FieldName": "LogLevel",
+        "InputType": "enum",
+        "ParamFieldName": "LogLevel",
+        "IncludeInCommandLine": false,
+        "DefaultValue": "warning",
+        "EnumValues": {
+            "warning": "Normal",
+            "info": "Ausfuehrlich",
+            "debug": "Fehlersuche"
+        }
+    },
+    {
+        "DisplayName": "Repo-Zweig",
+        "Category": "Bot-Server",
+        "Subcategory": "System:settings:3",
+        "Description": "Zweig von Kirakodo/Devsven_DiscordBot_AMP, der beim Update geladen wird.",
+        "Keywords": "repobranch",
+        "FieldName": "RepoBranch",
+        "InputType": "text",
+        "ParamFieldName": "RepoBranch",
+        "IncludeInCommandLine": false,
+        "DefaultValue": "main",
+        "EnumValues": {}
+    }
+]

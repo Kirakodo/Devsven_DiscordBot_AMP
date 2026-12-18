@@ -1,0 +1,18 @@
+[
+    {
+        "UpdateStageName": "Bot-Server-Dateien laden",
+        "UpdateSourcePlatform": "Linux",
+        "UpdateSource": "Executable",
+        "UpdateSourceData": "/bin/bash",
+        "UpdateSourceArgs": "-c \"set -e; mkdir -p discordbots && cd discordbots && wget -qO app.tgz https://codeload.github.com/Kirakodo/Devsven_DiscordBot_AMP/tar.gz/refs/heads/{{RepoBranch}} && rm -rf app.neu && mkdir app.neu && tar -xzf app.tgz -C app.neu --strip-components=1 && rm -f app.tgz && rm -rf app && mv app.neu app && echo {{RepoBranch}} > app/BRANCH && echo Bot-Server-Dateien geladen\"",
+        "SkipOnFailure": false
+    },
+    {
+        "UpdateStageName": "Bot-Server installieren",
+        "UpdateSourcePlatform": "Linux",
+        "UpdateSource": "Executable",
+        "UpdateSourceData": "/bin/bash",
+        "UpdateSourceArgs": "discordbots/app/server/install.sh",
+        "SkipOnFailure": false
+    }
+]
