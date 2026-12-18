@@ -378,7 +378,7 @@ async def main():
           f"Grund steht in der Meldung: {r.get('fehler')}")
     check(len(versuche) == 3, f"Nach 3 Fehlschlägen hintereinander Schluss ({len(versuche)} versucht)")
     pf = h._dc_find_player(bid)
-    check(not pf["queue"] and not pf["cur"], "Warteschlange danach leer")
+    check(pf["queue"] and not pf["cur"], f"Liste bleibt erhalten, Wiedergabe angehalten (Sven 18.12.: Titel nicht verlieren, {len(pf['queue'])} Titel)")
     check(any("Bot-Prüfung" in x for x in gesagt) and not any("Warteschlange ist leer" in x for x in gesagt), "Discord-Kanal bekommt den Grund")
     r = await h._dc_befehl({"aktion": "play", "bot": bid, "suche": "spotify playlist chill"})
     check(not r["ok"] and "Bot-Prüfung" in r["meldung"], f"Protokoll (devsven.de) zeigt den Grund: {r['meldung'][:160]}")

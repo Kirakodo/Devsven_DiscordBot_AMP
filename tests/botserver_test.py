@@ -298,6 +298,9 @@ async def main():
         b._jv["online"] = True
         r = b._dc_heim_fn("ytsearch1:Sweet Dreams")
         check(r["stream"] == "https://jarvis.example:8765/j/heim/strom/abc" and r["titel"] == "Sweet Dreams", f"Heimweg: Ton kommt über Jarvis ({r.get('stream')})")
+        check(r.get("tls_aus") is True, "Heimweg: Jarvis-Zertifikat wird (wie bei der Brücke) nicht geprüft, sonst bricht ffmpeg ab")
+        info = b._dc_heim("ytsearch1:Sweet Dreams", {})
+        check(info and info.get("tls_aus") and info.get("ueber") == "Home Assistant", "Player bekommt den Hinweis für ffmpeg (-tls_verify 0)")
         try:
             b._dc_heim_fn("ytsearch1:weg")
             check(False, "HA weg -> Fehler")
