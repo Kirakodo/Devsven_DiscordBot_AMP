@@ -237,7 +237,7 @@ async def main():
         print("     (Abgleich danach:", type(exc).__name__, exc, ")")
     b._dc_dsv_jarvis = alt
     kw = gesendet[0][1] if gesendet else {}
-    check(gesendet and gesendet[0][0] == "sync" and kw.get("quelle") == "botserver" and kw.get("version") == b.BOT_VERSION
+    check(gesendet and gesendet[0][0] == "sync" and kw.get("quelle") == "botserver" and kw.get("version") == b.bot_version()
           and kw.get("jarvis", {}).get("online") is False, f"Abgleich meldet Bot-Server + Jarvis-Zustand: {kw.get('quelle')}, {kw.get('jarvis')}")
     gesendet.clear()
 
@@ -327,6 +327,14 @@ async def main():
         b._server_ref.pop("srv", None)
 
     await c.aclose()
+
+    # Versionsnummer X.Y.N über die Tags (Attrappe als Platten-Zwischenspeicher), ohne Tag das Kürzel
+    s1, s2 = "ab" * 20, "cd" * 20
+    b.VTAGS_CACHE.parent.mkdir(parents=True, exist_ok=True)
+    b.VTAGS_CACHE.write_text(json.dumps({"map": {s1: "1.0.3"}}), encoding="utf-8")
+    b._vtags.update(map=None, t=__import__("time").time())
+    check(b._vname(s1) == "1.0.3" and b._vname(s1[:12]) == "1.0.3", "Stand -> Version 1.0.3 (auch gekürzt)")
+    check(b._vname(s2) == s2[:7] and b._vname("dev") == "dev", "ohne Tag: Kürzel, lokal: dev")
     print()
     print("Alles OK" if not fehler else f"{len(fehler)} Fehler:\n- " + "\n- ".join(fehler))
     return 1 if fehler else 0

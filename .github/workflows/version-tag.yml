@@ -1,0 +1,35 @@
+# Versionsnummer für jeden Stand auf main: setzt das Git-Tag vX.Y.N (X.Y aus der Datei version-basis.txt,
+# N = Merges seit der letzten Änderung an version-basis.txt, siehe .github/scripts/version.sh).
+# Der Bot-Server zeigt damit "Version 1.0.3" statt eines Commit-Kürzels (Status, Jarvis, devsven, Konsole).
+name: Versionsnummer
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: version-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Tag setzen
+        run: |
+          v="$(.github/scripts/version.sh)"
+          echo "Version: $v"
+          if git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
+            echo "Tag v$v gibt es schon ($(git rev-parse --short "v$v^{commit}"))."
+            exit 0
+          fi
+          git tag "v$v" "$GITHUB_SHA"
+          git push origin "v$v"
+          echo "### Jarvis $v" >> "$GITHUB_STEP_SUMMARY"
