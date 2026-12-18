@@ -1942,11 +1942,15 @@ async def _dc_ton_waechter(p: dict, gen: int, src, info: dict, versuch: int) -> 
         log = _dc_ff_log(src)
         print(f"[Discord] Kein Ton nach {DC_TON_PRUEF_S:.0f} s ({titel}): {log or 'ffmpeg meldet nichts'}", flush=True)
         seite = cur.get("url") or ""
-        if versuch == 0 and seite.startswith("http") and not info.get("live") and not cur.get("direkt") and not info.get("ueber"):
-            await _dc_say(p, f"🔇 Bei „{titel}“ kommt kein Ton an, ich versuche es auf einem anderen Weg …")
-            await _dc_start_source(p, vc, {**info, "pipe": seite}, src.start, versuch=1)
+        weg = info.get("ueber") or ("yt-dlp direkt" if info.get("pipe") else "")
+        if info.get("ueber") == "Home Assistant":
+            _dc_yt["heim_fehler"] = "Home Assistant hat keinen Ton geliefert"
+        if versuch == 0 and seite.startswith("http") and not info.get("live") and not cur.get("direkt") and info.get("ueber") in (None, "", "Home Assistant"):
+            await _dc_say(p, f"🔇 Bei „{titel}“ kommt kein Ton an{' über ' + weg if weg else ''}, ich versuche es auf einem anderen Weg …")
+            neu = {k: v for k, v in info.items() if k not in ("ueber", "heim", "_benutzt")}
+            await _dc_start_source(p, vc, {**neu, "pipe": seite}, src.start, versuch=1)
             return
-        grund = _dc_grund(log) if log else "ffmpeg bekommt keine Daten von der Quelle."
+        grund = _dc_grund(log) if log else (f"Über {weg} kam kein Ton an." if weg else "ffmpeg bekommt keine Daten von der Quelle.")
         p["fehler"] = f"Kein Ton: {grund}"
         await _dc_say(p, f"🔇 Kein Ton bei „{titel}“ – Grund: {grund} Ich nehme den nächsten Titel.")
         p["_skip"] = True
@@ -2207,8 +2211,37 @@ async def _dc_nachladen(p: dict, lid: str, rest: dict, von: str, anker: dict | N
                         pass
 
 
+# Sven (18.12.): „Ich sehe nicht, ob der Bot was tut“ -> jeder Musikwunsch hat einen sichtbaren Stand im Fenster.
+_dc_auftrag: dict = {}
+
+
+def _dc_schritt(bid: str, text: str) -> None:
+    a = _dc_auftrag.get(bid)
+    if a and a.get("laeuft"):
+        a.update(schritt=text, t=time.time())
+
+
 async def dc_play(query: str, bot: str = "", server: str = "", kanal: str = "", von: str = "Jarvis", quelle: str = "",
                   member=None, text_ch: int = 0, sofort: bool = False) -> dict:
+    """Musik auf einem Discord-Bot abspielen, mit Stand fürs Fenster (angenommen, lädt, läuft, Fehler mit Grund)."""
+    b = _dc_bot(bot)
+    bid = b["id"] if b else str(bot or "")
+    was = query if not query.startswith("spotify:playlist:") else "deine Spotify-Playlist"
+    _dc_auftrag[bid] = {"was": was[:120], "von": von, "laeuft": True, "schritt": "angenommen", "t0": time.time(), "t": time.time()}
+    try:
+        r = await _dc_play_kern(query, bot, server, kanal, von, quelle, member, text_ch, sofort)
+    except Exception as exc:  # noqa: BLE001
+        r = {"fehler": f"Abspielen ging schief: {str(exc)[:200]}"}
+    a = _dc_auftrag.get(bid) or {}
+    a.update(laeuft=False, t=time.time(), ok=bool(r.get("ok")), meldung=r.get("meldung") or "", fehler=r.get("fehler") or "",
+             schritt="läuft" if r.get("ok") else "Fehler")
+    if r.get("titel"):
+        a["was"] = str(r["titel"])[:120]
+    return r
+
+
+async def _dc_play_kern(query: str, bot: str = "", server: str = "", kanal: str = "", von: str = "Jarvis", quelle: str = "",
+                        member=None, text_ch: int = 0, sofort: bool = False) -> dict:
     """Musik auf einem Discord-Bot abspielen (oder anstellen, wenn schon etwas läuft)."""
     b = _dc_bot(bot)
     if not b:
@@ -2218,6 +2251,7 @@ async def dc_play(query: str, bot: str = "", server: str = "", kanal: str = "", 
     r = _dc_run.get(b["id"]) or {}
     cl = r.get("client")
     if r.get("status") != "online" or not cl:
+        _dc_schritt(b["id"], "Bot startet")
         await dc_start(b["id"])
         for _ in range(40):
             await asyncio.sleep(0.5)
@@ -2234,6 +2268,7 @@ async def dc_play(query: str, bot: str = "", server: str = "", kanal: str = "", 
         return {"fehler": "Ich finde keinen Sprachkanal. Geh in einen Sprachkanal oder nenne den Kanal."}
     merker: dict = {}
     tok = _DC_NACHLADEN.set(merker)
+    _dc_schritt(b["id"], "lädt die Liste" if _re.search(r"playlist|album|spotify:|list=", query, _re.I) else "sucht den Titel")
     try:
         tracks, was = await _dc_resolve(query, von, quelle)
     except (SpotifyError, RuntimeError) as exc:
@@ -2242,6 +2277,7 @@ async def dc_play(query: str, bot: str = "", server: str = "", kanal: str = "", 
         _DC_NACHLADEN.reset(tok)
     if not tracks:
         return {"fehler": f"Zu „{query}“ habe ich nichts gefunden."}
+    _dc_schritt(b["id"], f"{len(tracks)} Titel gefunden, geht in den Sprachkanal „{ch.name}“")
     try:
         vc = await _dc_verbinden(ch)
     except Exception as exc:  # noqa: BLE001
@@ -2268,6 +2304,7 @@ async def dc_play(query: str, bot: str = "", server: str = "", kanal: str = "", 
         await _dc_play_next(p)
         return {"ok": True, "meldung": f"Spiele jetzt {was} auf „{b.get('name')}“ in {g.name} › {ch.name}.", "titel": was}
     p["queue"].extend(tracks)
+    _dc_schritt(b["id"], "holt den Ton (YouTube)")
     if busy:
         n = len(tracks)
         return {"ok": True, "meldung": f"{'%d Titel' % n if n > 1 else was} in die Warteschlange von „{b.get('name')}“ gestellt.", "titel": was, "warteschlange": len(p["queue"])}
@@ -3894,6 +3931,7 @@ async def dc_get():
                          "besitzer": _dc_owners(), "koppel": k.get("code") if k.get("code") and time.time() - float(k.get("t") or 0) < 900 else "",
                          "spotify": _sp_ready(), "rollen": DC_ROLLEN, "portal": DC_PORTAL, "log": (_kv_get("discord_log", []) or [])[-30:][::-1],
                          "hinweise": {b["id"]: (_dc_run.get(b["id"]) or {}).get("hinweis", "") for b in _dc_bots()},
+                         "auftrag": _dc_auftrag,
                          "rechte": {k: {"name": v[0], "max": v[1], "text": v[2]} for k, v in DC_RECHTE.items()},
                          "devsven": {"verbunden": bool(_dsv_sys()), "ok": _dc_sync.get("ok"), "fehler": _dc_sync.get("fehler"), "t": _dc_sync.get("t"),
                                      "gruppen": _kv_get("discord_dsv_gruppen", []) or [], "links": list(_dc_links().values())}},
