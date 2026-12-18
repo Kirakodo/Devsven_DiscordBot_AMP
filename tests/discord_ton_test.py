@@ -1,0 +1,241 @@
+"""Discord-Musik: „spielt angeblich, aber man hört nichts“. Ton-Wächter zählt echte Ton-Frames (Position im Fenster kommt
+daraus), meldet nach ein paar Sekunden ohne Ton den Grund aus dem ffmpeg-Protokoll, versucht einmal den Ersatzweg über
+yt-dlp und erkennt Discord-Gründe (Recht „Sprechen“ fehlt, Server-Stumm, Stage-Zuhörer).
+Braucht discord.py und ffmpeg (sonst imageio-ffmpeg). Kein Netz, kein echtes Discord. Aufruf: python tests/discord_ton_test.py
+"""
+import asyncio
+import math
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import wave
+from pathlib import Path
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+ROOT = Path(__file__).resolve().parent.parent
+tmp = Path(tempfile.mkdtemp(prefix="hud-dcton-"))
+shutil.copy2(ROOT / "server" / "botserver.py", tmp / "hud_server.py")
+(tmp / "autoupdate.flag").write_text("0", encoding="ascii")
+for k in [k for k in os.environ if k.startswith(("JARVIS_", "OPENJARVIS_"))]:
+    os.environ.pop(k)
+os.environ["JARVIS_DISCORD_OFF"] = "1"
+os.chdir(tmp)
+sys.path.insert(0, str(tmp))
+import hud_server as h  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+import _jarvis_attrappe  # noqa: E402
+_jarvis_attrappe.einbauen(h)
+
+fehler = []
+
+
+def check(ok, msg):
+    print(("OK   " if ok else "FEHL ") + str(msg)[:300])
+    if not ok:
+        fehler.append(str(msg)[:300])
+
+
+if not h._ffmpeg():
+    h._pip_install("imageio-ffmpeg")
+discord = h._dc_lib()
+check(bool(h._ffmpeg()), f"ffmpeg da: {h._ffmpeg()}")
+
+# 3 s Ton als WAV (ohne ffmpeg erzeugt)
+wav = tmp / "ton.wav"
+with wave.open(str(wav), "wb") as w:
+    w.setnchannels(1)
+    w.setsampwidth(2)
+    w.setframerate(48000)
+    w.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i / 20))) for i in range(48000 * 3)))
+
+
+def lies(src, n=10_000):
+    k = 0
+    while k < n and src.read():
+        k += 1
+    return k
+
+
+# --- Quelle mit Zähler: echte Frames, Position daraus, Lautstärke durchgereicht ---
+src = h._dc_source(discord, {"stream": str(wav)}, 60, 0.0, key="b1-1")
+check(isinstance(src, discord.AudioSource), "Quelle ist eine discord.AudioSource (vc.play nimmt sie)")
+n = lies(src)
+src.cleanup()
+check(140 <= n <= 160 and src.frames == n, f"3 s Ton = ~150 Frames gezählt ({n})")
+p = {"gen": 5, "_src": src, "_src_gen": 5, "t0": 1.0, "pause_t": 0.0}
+check(abs(h._dc_pos(p) - n * 0.02) < 0.01, f"Position aus den Frames ({h._dc_pos(p):.2f} s), nicht aus der Uhr")
+p["gen"] = 6
+check(h._dc_pos(p) > 1000, "alter Zähler gilt nach Titelwechsel nicht mehr (Uhr als Ersatz)")
+src2 = h._dc_source(discord, {"stream": str(wav)}, 80, 1.5, key="b1-1")
+check(src2.start == 1.5, "Startstelle beim Spulen gemerkt")
+if discord.opus.is_loaded():
+    check(abs(src2.volume - 0.8) < 1e-6, "Lautstärke live änderbar (libopus da)")
+    src2.volume = 0.3
+    check(abs(src2.inner.volume - 0.3) < 1e-6, "Lautstärke geht an die innere Quelle")
+else:
+    check(not hasattr(src2, "volume"), "ohne libopus: keine Live-Lautstärke (Neustart an gleicher Stelle)")
+src2.cleanup()
+
+# --- nachgebautes Discord ---
+class Perms:
+    def __init__(self, speak=True):
+        self.speak = speak
+
+
+class VS:
+    def __init__(self, mute=False, suppress=False):
+        self.mute, self.suppress = mute, suppress
+
+
+class Me:
+    def __init__(self, vs=None):
+        self.voice = vs or VS()
+        self.edits = []
+
+    async def edit(self, **kw):
+        self.edits.append(kw)
+        self.voice.suppress = kw.get("suppress", self.voice.suppress)
+
+
+class Chan:
+    def __init__(self, name="Stammtisch", speak=True):
+        self.name, self.id, self._speak = name, 7, speak
+
+    def permissions_for(self, me):
+        return Perms(self._speak)
+
+
+class VC:
+    def __init__(self, ch):
+        self.channel, self.stopped, self.played = ch, 0, []
+
+    def is_connected(self):
+        return True
+
+    def is_paused(self):
+        return False
+
+    def is_playing(self):
+        return True
+
+    def stop(self):
+        self.stopped += 1
+
+    def play(self, src, after=None):
+        self.played.append(src)
+
+
+class G:
+    def __init__(self, ch, me):
+        self.me, self.voice_client, self.id = me, VC(ch), 1
+
+
+class Cl:
+    def __init__(self, g):
+        self.g = g
+
+    def get_guild(self, gid):
+        return self.g
+
+
+gesagt = []
+
+
+async def say(p, text):
+    gesagt.append(text)
+
+
+h._dc_say = say
+h.DC_TON_PRUEF_S = 1.5
+
+
+def setup(speak=True, vs=None):
+    ch = Chan(speak=speak)
+    g = G(ch, Me(vs))
+    h._dc_run["b1"] = {"client": Cl(g), "status": "online"}
+    p = {"bid": "b1", "gid": 1, "gen": 1, "queue": [], "cur": {"titel": "Sweet Dreams", "url": "https://www.youtube.com/watch?v=x"},
+         "pause_t": 0.0, "t0": 0.0, "vol": 60, "fehler": ""}
+    return p, g
+
+
+async def main():
+    # Hinweise aus Discord
+    g = G(Chan(speak=False), Me())
+    check("Sprechen" in h._dc_sprech_hinweis(g, g.voice_client.channel), "fehlendes Recht „Sprechen“ erkannt")
+    g = G(Chan(), Me(VS(mute=True)))
+    check("stummgeschaltet" in h._dc_sprech_hinweis(g, g.voice_client.channel), "Server-Stumm erkannt")
+    g = G(Chan(), Me(VS(suppress=True)))
+    check("Stage" in h._dc_sprech_hinweis(g, g.voice_client.channel), "Stage-Zuhörer erkannt")
+    await h._dc_sprechen_lassen(g, g.voice_client.channel)
+    check(g.me.edits == [{"suppress": False}] and not h._dc_sprech_hinweis(g, g.voice_client.channel), "Stage: Bot macht sich selbst zum Sprecher")
+    check(h._dc_sprech_hinweis(G(Chan(), Me()), Chan()) == "", "alles gut = kein Hinweis")
+
+    # 1) Quelle liefert nichts (Server antwortet nicht) -> erst Ersatzweg über yt-dlp, dann Grund + nächster Titel
+    p, g = setup()
+    leer = h._dc_source(discord, {"stream": "http://127.0.0.1:9/nichts.mp3"}, 60, 0.0, key="b1-1")
+    lies(leer)  # ffmpeg bricht ab, 0 Frames
+    starts = []
+
+    async def fake_start(p_, vc, info, start, versuch=0):
+        starts.append((info.get("pipe"), start, versuch))
+
+    orig_start = h._dc_start_source
+    h._dc_start_source = fake_start
+    await h._dc_ton_waechter(p, 1, leer, {"stream": "http://127.0.0.1:9/nichts.mp3"}, 0)
+    check(starts == [("https://www.youtube.com/watch?v=x", 0.0, 1)], f"kein Ton -> Ersatzweg über yt-dlp mit der Seiten-Adresse ({starts})")
+    check(any("anderen Weg" in t for t in gesagt), "Discord bekommt Bescheid, dass ein zweiter Weg probiert wird")
+    await h._dc_ton_waechter(p, 1, leer, {}, 1)
+    check(g.voice_client.stopped == 1 and p.get("_skip"), "zweiter Versuch ohne Ton -> nächster Titel")
+    check(p["fehler"] == "Kein Ton: Keine Verbindung zur Quelle (Zeitüberschreitung/Netz).", f"Grund im Fenster: {p['fehler']}")
+    check(any(t.startswith("🔇 Kein Ton") for t in gesagt), "Grund steht im Discord-Textkanal")
+    leer.cleanup()
+    h._dc_start_source = orig_start
+
+    # 2) Ton fließt, aber der Bot darf nicht sprechen
+    gesagt.clear()
+    p, g = setup(speak=False)
+    ok = h._dc_source(discord, {"stream": str(wav)}, 60, 0.0, key="b1-1")
+    lies(ok, 20)
+    await h._dc_ton_waechter(p, 1, ok, {}, 0)
+    ok.cleanup()
+    check("Sprechen" in p["fehler"] and g.voice_client.stopped == 0, "Ton fließt, Recht fehlt -> Hinweis, Titel läuft weiter")
+
+    # 3) alles gut -> kein Hinweis, nichts gestoppt
+    gesagt.clear()
+    p, g = setup()
+    ok = h._dc_source(discord, {"stream": str(wav)}, 60, 0.0, key="b1-1")
+    lies(ok, 20)
+    await h._dc_ton_waechter(p, 1, ok, {}, 0)
+    ok.cleanup()
+    check(not p["fehler"] and not gesagt and g.voice_client.stopped == 0, "Ton ok -> keine Meldung")
+
+    # 4) Titel gewechselt / pausiert -> Wächter schweigt
+    p, g = setup()
+    p["gen"] = 2
+    leer = h._dc_source(discord, {"stream": "http://127.0.0.1:9/x.mp3"}, 60, 0.0, key="b1-1")
+    await h._dc_ton_waechter(p, 1, leer, {}, 0)
+    leer.cleanup()
+    check(g.voice_client.stopped == 0 and not p["fehler"], "alter Wächter nach Titelwechsel ohne Wirkung")
+
+    # 5) echter Start: Zähler + Wächter hängen an der Wiedergabe, Ansicht zeigt ton/fehler
+    p, g = setup()
+    p["cur"] = {"titel": "T", "url": ""}
+    await h._dc_start_source(p, g.voice_client, {"stream": str(wav)}, 0.0)
+    src = g.voice_client.played[-1]
+    check(p["_src"] is src and p["_src_gen"] == p["gen"], "Wiedergabe merkt sich den Zähler")
+    lies(src, 50)
+    v = h._dc_np_view(p)
+    check(v["ton"] is True and v["pos"] == 1, f"Fenster: Ton fließt, Position {v['pos']} s aus 50 Frames")
+    src.cleanup()
+    p["gen"] += 1  # Wächter beenden
+
+
+asyncio.run(main())
+print("\n" + ("ALLES OK" if not fehler else f"{len(fehler)} FEHLER"))
+sys.exit(1 if fehler else 0)

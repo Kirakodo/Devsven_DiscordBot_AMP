@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Pakete
-        run: python -m pip install fastapi uvicorn httpx cryptography "discord.py[voice]>=2.7" davey PyNaCl psutil numpy pillow python-multipart
+        run: python -m pip install fastapi uvicorn httpx cryptography "discord.py[voice]>=2.7" davey PyNaCl psutil numpy pillow python-multipart imageio-ffmpeg
       - name: botserver.py ist aus den Teilen gebaut
         run: |
           cp server/botserver.py /tmp/vorher.py
@@ -30,6 +30,8 @@ jobs:
         env:
           JARVIS_HTML: jarvis/server/hud/index.html
         run: python tests/discord_test.py
+      - name: "Discord-Musik: Ton-Wächter wie in Jarvis"
+        run: python tests/discord_ton_test.py
       - name: Discord-Automatik wie in Jarvis
         run: python tests/discord_auto_test.py
       - name: Discord eigene Automatisierungen wie in Jarvis
