@@ -1226,7 +1226,9 @@ class _DcNichtAbspielbar(RuntimeError):
 def _dc_ytdlp_info(src: str, flat: bool = False, fehler_ueberspringen: bool = False, clients: list | None = None,
                    netz: str | None = None) -> dict:
     yt = _fx_ytdlp()
-    opts = {"format": "bestaudio/best", "quiet": True, "no_warnings": True, "noprogress": True, "socket_timeout": 20,
+    # Direkte Ton-Dateien bevorzugen: manche YouTube-Clients (web_embedded, tv) geben sonst nur HLS-Listen (m3u8) heraus
+    opts = {"format": "bestaudio[protocol^=http][protocol!*=m3u8]/bestaudio/best", "quiet": True, "no_warnings": True,
+            "noprogress": True, "socket_timeout": 20,
             "noplaylist": not flat, "default_search": "ytsearch", "ignoreerrors": fehler_ueberspringen}
     if netz:  # „0.0.0.0“ = über IPv4, „::“ = über IPv6 (YouTube bindet die Ton-Adresse an die IP, die sie abgefragt hat)
         opts["source_address"] = netz
@@ -1476,7 +1478,8 @@ def _dc_info_aus(info: dict, s: str, t: dict) -> dict | None:
         return None
     return {"stream": info["url"], "headers": info.get("http_headers") or {}, "titel": info.get("title") or t.get("titel") or "",
             "dauer": info.get("duration") or t.get("dauer") or 0, "url": info.get("webpage_url") or s,
-            "bild": info.get("thumbnail") or t.get("bild") or "", "live": bool(info.get("is_live"))}
+            "bild": info.get("thumbnail") or t.get("bild") or "", "live": bool(info.get("is_live")),
+            "hls": "m3u8" in str(info.get("protocol") or "") or "/manifest/" in str(info["url"]) or ".m3u8" in str(info["url"])}
 
 
 def _dc_inv_instanzen() -> list:
@@ -1571,7 +1574,8 @@ DC_LADE_STUECK = 4 << 20  # 4 MB je Anfrage (wie yt-dlp http_chunk_size)
 
 
 def _dc_ist_gv(out: dict | None) -> bool:
-    return bool(out) and not out.get("live") and bool(_re.search(r"googlevideo\.com/", str(out.get("stream") or "")))
+    """Direkte Ton-Datei bei googlevideo (nicht live, keine HLS-Liste): die lädt der eigene Lader in Stücken."""
+    return bool(out) and not out.get("live") and not out.get("hls") and bool(_re.search(r"googlevideo\.com/", str(out.get("stream") or "")))
 
 
 def _dc_ton_probe(out: dict, netz: str | None = None) -> int:
@@ -1691,6 +1695,12 @@ class _DcLader:
                             for teil in r.iter_bytes(65536):
                                 if self._halt.is_set():
                                     break
+                                if pos == 0 and n == 0 and teil[:7] in (b"#EXTM3U", b"<!DOCTY", b"<html>\n", b"<?xml v"):
+                                    self._log(f"Lader: YouTube schickt keinen Ton, sondern {teil[:7].decode('ascii', 'replace')}… ({r.headers.get('content-type', '')})")
+                                    raise ValueError("kein Ton")
+                                if pos == 0 and n == 0:  # Befund für die Konsole: was liefert YouTube wirklich?
+                                    print(f"[Discord] Lader: HTTP {r.status_code}, {r.headers.get('content-type', '?')}, "
+                                          f"{gesamt or '?'} Bytes, Anfang {teil[:12]!r}", flush=True)
                                 self._w.write(teil)
                                 n += len(teil)
                             pos += n

@@ -344,6 +344,35 @@ async def main():
         h.DC_LADE_STUECK, h._dc_yt_neue_url = alt_stueck, alt_neu
         rs.shutdown()
 
+    # Sven 18.12. 18:23: web_embedded gab eine HLS-Liste statt Ton -> ffmpeg „Invalid data“. HLS nicht über den Lader
+    o = h._dc_info_aus({"url": "https://manifest.googlevideo.com/api/manifest/hls_playlist/x/index.m3u8", "protocol": "m3u8_native",
+                        "title": "T"}, "s", {})
+    check(o["hls"] and not h._dc_ist_gv(o), "HLS-Liste wird erkannt und geht direkt an ffmpeg, nicht an den Lader")
+    o = h._dc_info_aus({"url": "https://rr1---sn-x.googlevideo.com/videoplayback?itag=251", "protocol": "https", "title": "T"}, "s", {})
+    check(not o["hls"] and h._dc_ist_gv(o), "direkte Ton-Datei geht an den Lader")
+
+    class M3uH(_hs.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            body = b"#EXTM3U\n#EXT-X-VERSION:3\n"
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes 0-{len(body) - 1}/{len(body)}")
+            self.end_headers()
+            self.wfile.write(body)
+    ms = _hs.ThreadingHTTPServer(("127.0.0.1", 0), M3uH)
+    _th.Thread(target=ms.serve_forever, daemon=True).start()
+    try:
+        logf = open(tmp / "lader2.log", "wb")
+        ld = h._DcLader({"stream": f"http://127.0.0.1:{ms.server_address[1]}/x", "headers": {}}, logf)
+        got = ld.stdout.read()
+        logf.close()
+        check(got == b"" and "keinen Ton" in (tmp / "lader2.log").read_text(encoding="utf-8"),
+              "Lader reicht keine HLS-Liste/HTML an ffmpeg weiter, sondern meldet es")
+    finally:
+        ms.shutdown()
+
     # Ton-Probe: 403 -> anderer Client/anderes Netz wird gesucht und gemerkt
     alt_info, alt_probe = h._dc_ytdlp_info, h._dc_ton_probe
     versucht = []
