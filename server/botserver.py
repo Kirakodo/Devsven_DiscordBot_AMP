@@ -1106,10 +1106,10 @@ class _DcNichtAbspielbar(RuntimeError):
         self.grund = grund
 
 
-def _dc_ytdlp_info(src: str, flat: bool = False) -> dict:
+def _dc_ytdlp_info(src: str, flat: bool = False, fehler_ueberspringen: bool = False) -> dict:
     yt = _fx_ytdlp()
     opts = {"format": "bestaudio/best", "quiet": True, "no_warnings": True, "noprogress": True, "socket_timeout": 20,
-            "noplaylist": not flat, "default_search": "ytsearch"}
+            "noplaylist": not flat, "default_search": "ytsearch", "ignoreerrors": fehler_ueberspringen}
     rt = _dc_js_runtimes()
     if rt:
         opts["js_runtimes"] = rt
@@ -1339,13 +1339,16 @@ def _dc_stream_sync(t: dict) -> dict:
     if src and _re.search(r"\.(mp3|aac|ogg|opus|m3u8?|pls|flac|wav)(\?|$)|/(stream|listen|live)\b|icecast|shoutcast|radio", src, _re.I) \
             and not _re.search(r"youtu|soundcloud|bandcamp|twitch|vimeo", src, _re.I):
         return {"stream": src, "headers": {}, "titel": t.get("titel") or src.rsplit("/", 1)[-1], "dauer": 0, "url": src}
-    tries = [("", src)] if src else [("YouTube", f"ytsearch1:{t.get('suche')}"), ("SoundCloud", f"scsearch1:{t.get('suche')}")]
+    tries = [("", src)] if src else [("YouTube", f"ytsearch1:{t.get('suche')}"), ("SoundCloud", f"scsearch5:{t.get('suche')}")]
     if not src and t.get("nur"):
         tries = [x for x in tries if x[0].lower() == t["nur"]]
     gruende = []
     for wo, s in tries:
         try:
-            info = _dc_ytdlp_info(s)
+            # SoundCloud: viele Treffer sind DRM-geschützt (Go+) -> bis zu 5 Treffer, gesperrte überspringen
+            info = _dc_ytdlp_info(s, fehler_ueberspringen=s.startswith("scsearch"))
+            if s.startswith("scsearch") and "entries" in info and not any(info["entries"] or []):
+                raise RuntimeError("keine frei abspielbare Version (Treffer sind DRM-geschützt oder fehlen)")
             if info.get("entries"):
                 info = next((e for e in info["entries"] if e), None) or {}
             if info.get("url"):
