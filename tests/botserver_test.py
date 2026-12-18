@@ -3,6 +3,7 @@ Push/Gedächtnis in der Warteschlange), App-Alarme, Konsole, Selbst-Update-Anfra
 Aufruf: python tests/botserver_test.py
 """
 import asyncio
+import json
 import os
 import shutil
 import sys
@@ -24,6 +25,7 @@ os.environ["DCB_DATA_DIR"] = str(tmp / "data")
 os.chdir(tmp)
 sys.path.insert(0, str(tmp))
 import botserver as b  # noqa: E402
+_beenden_echt = b._dcb_beenden
 import httpx  # noqa: E402
 
 fehler = []
@@ -238,6 +240,91 @@ async def main():
     check(gesendet and gesendet[0][0] == "sync" and kw.get("quelle") == "botserver" and kw.get("version") == b.BOT_VERSION
           and kw.get("jarvis", {}).get("online") is False, f"Abgleich meldet Bot-Server + Jarvis-Zustand: {kw.get('quelle')}, {kw.get('jarvis')}")
     gesendet.clear()
+
+    # YouTube-Cookies von Jarvis (auch nach Neuaufsetzen), Kopie bleibt bei Ausfall
+    s = b._secrets_load()
+    s["jarvis"] = {"url": "https://jarvis.example:8765", "insecure": True}
+    b._secrets_save(s)
+    pings = []
+    CK = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1999999999\tSID\tabc\n"
+
+    async def jarvis_ping(art, timeout=30.0, **kw):
+        pings.append((art, kw))
+        b._jv.update(online=True)
+        if art == "ping":
+            return {"ok": True, **({} if kw.get("yt_hash") == "h1" else {"yt_cookies": CK, "yt_hash": "h1"})}
+        return {"ok": True}
+
+    async def eine_runde():
+        b._jv_call = jarvis_ping
+        alt_sleep, n = b.asyncio.sleep, [0]
+
+        async def sleep(t, *a, **k):
+            n[0] += 1
+            if n[0] > 1:
+                raise asyncio.CancelledError
+            await alt_sleep(0)
+
+        b.asyncio.sleep = sleep
+        try:
+            await b._jv_loop()
+        except asyncio.CancelledError:
+            pass
+        finally:
+            b.asyncio.sleep = alt_sleep
+
+    ck = b.DC_DIR / "cookies.txt"
+    ck.unlink(missing_ok=True)
+    await eine_runde()
+    check(ck.exists() and ck.read_text(encoding="utf-8") == CK and b._kv_get("yt_hash") == "h1" and pings[0][1]["status"].get("yt") is not None,
+          "Bot-Server ohne Cookies holt sie beim Ping von Jarvis und meldet seinen YouTube-Stand")
+    pings.clear()
+    await eine_runde()
+    check(pings[0][1].get("yt_hash") == "h1", "nächster Ping schickt den Stand mit (keine Cookies nochmal)")
+    check(ck.exists(), "Jarvis aus: Cookies bleiben auf dem Bot-Server")
+    b._yt_cookies_schreiben("kaputt", "x")
+    check(ck.read_text(encoding="utf-8") == CK, "kaputte Cookies werden nicht übernommen")
+
+    # Heimweg über Jarvis (Home Assistant zuhause)
+    def heim_mock(req):
+        q = json.loads(req.content)
+        if q.get("quelle") == "ytsearch1:weg":
+            return httpx.Response(200, json={"fehler": "Home Assistant ist nicht mit Jarvis verbunden"})
+        return httpx.Response(200, json={"ok": True, "pfad": "/j/heim/strom/abc", "titel": "Sweet Dreams"})
+
+    real_sync = b.httpx.Client
+    b.httpx.Client = lambda **kw: real_sync(transport=httpx.MockTransport(heim_mock), **{k: v for k, v in kw.items() if k != "verify"})
+    try:
+        b._jv["online"] = True
+        r = b._dc_heim_fn("ytsearch1:Sweet Dreams")
+        check(r["stream"] == "https://jarvis.example:8765/j/heim/strom/abc" and r["titel"] == "Sweet Dreams", f"Heimweg: Ton kommt über Jarvis ({r.get('stream')})")
+        try:
+            b._dc_heim_fn("ytsearch1:weg")
+            check(False, "HA weg -> Fehler")
+        except RuntimeError as exc:
+            check("nicht mit Jarvis verbunden" in str(exc), "HA weg -> Fehler (dann Spiegel/SoundCloud)")
+        b._jv["online"] = False
+        check(b._dc_heim_fn("ytsearch1:x") is None, "Jarvis aus -> Heimweg wird übersprungen")
+    finally:
+        b.httpx.Client = real_sync
+
+    # Beenden hängt nie länger als DCB_STOP_MAX
+    beendet = []
+    alt_exit, alt_max = b.os._exit, b.DCB_STOP_MAX
+    b.os._exit = lambda code: beendet.append(code)
+    b.DCB_STOP_MAX = 0.2
+
+    class Srv:
+        should_exit = False
+
+    b._server_ref["srv"] = Srv()
+    try:
+        _beenden_echt(0)
+        await asyncio.sleep(0.6)
+        check(Srv.should_exit is False and b._server_ref["srv"].should_exit and beendet == [0], "Stop: sauber beenden, sonst nach kurzer Zeit hart")
+    finally:
+        b.os._exit, b.DCB_STOP_MAX = alt_exit, alt_max
+        b._server_ref.pop("srv", None)
 
     await c.aclose()
     print()
