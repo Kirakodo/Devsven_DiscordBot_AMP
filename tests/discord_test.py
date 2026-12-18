@@ -464,10 +464,19 @@ async def main():
     check(tr[0].get("nur") == "soundcloud" and tr[0]["suche"] == "lofi beats", "SoundCloud-Suche gewählt")
     gesucht = []
     alt_info = h._dc_ytdlp_info
-    h._dc_ytdlp_info = lambda src, flat=False: gesucht.append(src) or {"url": "http://sc/1", "title": "lofi"}
+    h._dc_ytdlp_info = lambda src, flat=False, **kw: gesucht.append(src) or {"url": "http://sc/1", "title": "lofi"}
     h._dc_stream_sync = stream_echt
     h._dc_stream_sync(tr[0])
-    check(gesucht == ["scsearch1:lofi beats"], f"Nur auf SoundCloud gesucht: {gesucht}")
+    check(gesucht == ["scsearch5:lofi beats"], f"Nur auf SoundCloud gesucht: {gesucht}")
+    # DRM-geschützte SoundCloud-Treffer (None) überspringen, erster freier Treffer spielt
+    h._dc_ytdlp_info = lambda src, flat=False, **kw: {"entries": [None, {"url": "http://sc/2", "title": "frei"}]} if kw.get("fehler_ueberspringen") else {}
+    check(h._dc_stream_sync(tr[0])["stream"] == "http://sc/2", "DRM-Treffer übersprungen, freier SoundCloud-Treffer spielt")
+    h._dc_ytdlp_info = lambda src, flat=False, **kw: {"entries": [None, None]}
+    try:
+        h._dc_stream_sync(tr[0])
+        check(False, "nur DRM-Treffer -> Fehler")
+    except h._DcNichtAbspielbar as exc:
+        check("DRM" in exc.grund, f"nur DRM-Treffer -> Grund: {exc.grund}")
     h._dc_ytdlp_info, h._dc_stream_sync = alt_info, fake_stream
     r = await h.tool_run("discord_abspielen", {"suche": "Bayern 3", "quelle": "radio"}, ctx)
     check(r.get("meldung") and "BAYERN 3" in r["meldung"], f"Werkzeug mit quelle=radio: {r.get('meldung') or r.get('fehler')}")

@@ -223,6 +223,42 @@ async def main():
     leer.cleanup()
     check(g.voice_client.stopped == 0 and not p["fehler"], "alter Wächter nach Titelwechsel ohne Wirkung")
 
+    # 4b) halbe Verbindung (Kanal gesetzt, aber nicht verbunden) -> erst trennen, dann neu verbinden statt move_to bis Timeout
+    class HalbVC:
+        def __init__(self, ch, ok):
+            self.channel, self.ok, self.log = ch, ok, []
+
+        def is_connected(self):
+            return self.ok
+
+        async def move_to(self, ch):
+            self.log.append("move")
+
+        async def disconnect(self, force=False):
+            self.log.append("trennen")
+            gilde.voice_client = None
+
+    class Gilde:
+        voice_client = None
+
+    gilde = Gilde()
+
+    class VKanal:
+        id, name, guild = 9, "Stammtisch", gilde
+
+        async def connect(self, **kw):
+            gilde.voice_client = HalbVC(self, True)
+            return gilde.voice_client
+
+    k = VKanal()
+    halb = HalbVC(k, False)
+    gilde.voice_client = halb
+    neu = await h._dc_verbinden(k)
+    check(halb.log == ["trennen"] and neu.is_connected(), f"halbe Verbindung wird getrennt und neu aufgebaut ({halb.log})")
+    gleich = await h._dc_verbinden(k)
+    check(gleich is neu and neu.log == [], "verbunden im selben Kanal -> nichts tun (kein move_to)")
+    check("UDP" in h._dc_vgrund(h.asyncio.TimeoutError()), "TimeoutError bekommt einen verständlichen Grund")
+
     # 5) echter Start: Zähler + Wächter hängen an der Wiedergabe, Ansicht zeigt ton/fehler
     p, g = setup()
     p["cur"] = {"titel": "T", "url": ""}
@@ -235,6 +271,82 @@ async def main():
     src.cleanup()
     p["gen"] += 1  # Wächter beenden
 
+
+
+# --- YouTube sperrt die Server-IP: andere Clients, dann Invidious-Spiegel, ohne Handarbeit ---
+import httpx  # noqa: E402
+
+SPERRE = "ERROR: [youtube] abc: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies"
+aufrufe = []
+
+
+def yt_nur(client_ok):
+    def f(src, flat=False, fehler_ueberspringen=False, clients=None):
+        aufrufe.append((src, tuple(clients or ())))
+        if src.startswith("scsearch"):
+            return {"entries": [None]}
+        if clients and tuple(clients) == client_ok:
+            return {"entries": [{"url": "https://rr1.googlevideo.com/x", "title": "Sweet Dreams", "duration": 179, "webpage_url": "https://www.youtube.com/watch?v=abcdefghijk"}]}
+        raise RuntimeError(SPERRE)
+    return f
+
+
+alt_info = h._dc_ytdlp_info
+h._dc_ytdlp_info = yt_nur(("mweb",))
+r = h._dc_stream_sync({"suche": "Sweet Dreams"})
+check(r["stream"].startswith("https://rr1") and h._dc_yt["client"] == ("mweb",), f"Sperre -> anderer Client (mweb) spielt und wird gemerkt ({aufrufe})")
+aufrufe.clear()
+h._dc_stream_sync({"suche": "Jolene"})
+check(aufrufe == [("ytsearch1:Jolene", ("mweb",))], f"nächster Titel nimmt gleich den gemerkten Client ({aufrufe})")
+
+# alle Clients gesperrt -> Spiegel
+h._dc_yt["client"] = None
+h._dc_ytdlp_info = yt_nur(("gibt-es-nicht",))
+spiegel = []
+
+
+def mock(req):
+    u = str(req.url)
+    spiegel.append(u)
+    if "instances.json" in u:
+        return httpx.Response(200, json=[["kaputt.example", {"api": True, "type": "https", "uri": "https://kaputt.example"}],
+                                         ["gut.example", {"api": True, "type": "https", "uri": "https://gut.example"}],
+                                         ["onion", {"api": True, "type": "onion", "uri": "http://x.onion"}]])
+    if u.startswith("https://kaputt.example"):
+        return httpx.Response(502)
+    if "/api/v1/search" in u:
+        return httpx.Response(200, json=[{"type": "channel"}, {"type": "video", "videoId": "abcdefghijk", "title": "Sweet Dreams"}])
+    if "/api/v1/videos/abcdefghijk" in u:
+        return httpx.Response(200, json={"title": "Sweet Dreams", "lengthSeconds": 179, "videoThumbnails": [{"quality": "high", "url": "/vi/abc/hq.jpg"}],
+                                         "adaptiveFormats": [{"type": "video/mp4", "url": "/v"}, {"type": "audio/webm; codecs=\"opus\"", "bitrate": "130000", "url": "/videoplayback?id=1&local=true"},
+                                                             {"type": "audio/mp4", "bitrate": "64000", "url": "/videoplayback?id=2"}]})
+    if "/videoplayback" in u:
+        return httpx.Response(206, content=b"ab")
+    return httpx.Response(404)
+
+
+tr = httpx.MockTransport(mock)
+alt_client, alt_get = h.httpx.Client, h.httpx.get
+h.httpx.Client = lambda **kw: alt_client(transport=tr, **kw)
+h.httpx.get = lambda url, **kw: alt_client(transport=tr).get(url, **{k: v for k, v in kw.items() if k != "timeout"})
+try:
+    r = h._dc_stream_sync({"suche": "Sweet Dreams"})
+    check(r["stream"] == "https://gut.example/videoplayback?id=1&local=true" and r.get("ueber") == "https://gut.example",
+          f"alle Clients gesperrt -> Ton über Invidious-Spiegel, bester Opus-Ton ({r['stream']})")
+    check(r["url"] == "https://www.youtube.com/watch?v=abcdefghijk" and r["bild"] == "https://gut.example/vi/abc/hq.jpg" and r["dauer"] == 179,
+          "Titel-Adresse, Bild und Dauer vom Spiegel")
+    check(not any(".onion" in u for u in spiegel), "nur https-Spiegel")
+    spiegel.clear()
+    h._dc_stream_sync({"url": "https://youtu.be/abcdefghijk", "titel": "Sweet Dreams"})
+    check(spiegel and spiegel[0].startswith("https://gut.example/api/v1/videos/abcdefghijk"), f"YouTube-Link: Video-ID direkt, guter Spiegel zuerst ({spiegel[:1]})")
+    h.httpx.Client = lambda **kw: alt_client(transport=httpx.MockTransport(lambda r: httpx.Response(503)), **kw)
+    try:
+        h._dc_stream_sync({"suche": "Sweet Dreams"})
+        check(False, "alles gesperrt -> Fehler")
+    except h._DcNichtAbspielbar as exc:
+        check("Spiegel" in exc.grund and "DRM" in exc.grund, f"alles gesperrt -> klarer Grund: {exc.grund[:160]}")
+finally:
+    h.httpx.Client, h.httpx.get, h._dc_ytdlp_info = alt_client, alt_get, alt_info
 
 asyncio.run(main())
 print("\n" + ("ALLES OK" if not fehler else f"{len(fehler)} FEHLER"))

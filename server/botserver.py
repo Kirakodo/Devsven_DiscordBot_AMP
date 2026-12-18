@@ -1106,10 +1106,12 @@ class _DcNichtAbspielbar(RuntimeError):
         self.grund = grund
 
 
-def _dc_ytdlp_info(src: str, flat: bool = False) -> dict:
+def _dc_ytdlp_info(src: str, flat: bool = False, fehler_ueberspringen: bool = False, clients: list | None = None) -> dict:
     yt = _fx_ytdlp()
     opts = {"format": "bestaudio/best", "quiet": True, "no_warnings": True, "noprogress": True, "socket_timeout": 20,
-            "noplaylist": not flat, "default_search": "ytsearch"}
+            "noplaylist": not flat, "default_search": "ytsearch", "ignoreerrors": fehler_ueberspringen}
+    if clients:
+        opts["extractor_args"] = {"youtube": {"player_client": list(clients)}}
     rt = _dc_js_runtimes()
     if rt:
         opts["js_runtimes"] = rt
@@ -1331,31 +1333,141 @@ async def _dc_resolve(query: str, von: str = "", quelle: str = "") -> tuple[list
     return [t], q
 
 
+# YouTube sperrt Rechenzentrums-IPs („Sign in to confirm you're not a bot“). Dann ohne Handarbeit weiter:
+# 1) andere YouTube-Clients (der zuletzt erfolgreiche zuerst), 2) Invidious-Spiegel, die den Ton selbst weiterreichen
+# (local=true, die Server-IP spricht nie mit YouTube), 3) SoundCloud (ohne DRM-Treffer).
+DC_YT_CLIENTS = (("tv", "web_safari"), ("mweb",), ("android_vr",), ("tv_simply",), ("web_embedded",))
+DC_INV_LISTE = "https://api.invidious.io/instances.json?sort_by=health"
+DC_INV_FEST = ("https://inv.nadeko.net", "https://invidious.nerdvpn.de", "https://yewtu.be", "https://invidious.f5.si")  # Ersatz, falls die Liste fehlt
+_dc_yt: dict = {"client": None, "inv": [], "inv_t": 0.0, "inv_gut": ""}
+_DC_YT_ID = _re.compile(r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/|embed/)|youtu\.be/|music\.youtube\.com/watch\?(?:.*&)?v=)([\w-]{11})")
+
+
+def _dc_yt_gesperrt(exc) -> bool:
+    lo = str(exc or "").lower()
+    return ("confirm you" in lo or "not a bot" in lo or "sign in" in lo or "http error 403" in lo or "http error 429" in lo
+            or "requested format is not available" in lo or "po token" in lo or "unavailable" in lo and "youtube" in lo)
+
+
+def _dc_info_aus(info: dict, s: str, t: dict) -> dict | None:
+    if info.get("entries"):
+        info = next((e for e in info["entries"] if e), None) or {}
+    if not info.get("url"):
+        return None
+    return {"stream": info["url"], "headers": info.get("http_headers") or {}, "titel": info.get("title") or t.get("titel") or "",
+            "dauer": info.get("duration") or t.get("dauer") or 0, "url": info.get("webpage_url") or s,
+            "bild": info.get("thumbnail") or t.get("bild") or "", "live": bool(info.get("is_live"))}
+
+
+def _dc_inv_instanzen() -> list:
+    if _dc_yt["inv"] and time.time() - _dc_yt["inv_t"] < 3600:
+        liste = list(_dc_yt["inv"])
+    else:
+        liste = []
+        try:
+            rows = httpx.get(DC_INV_LISTE, timeout=10.0, headers={"User-Agent": "Mozilla/5.0"}).json()
+            for row in rows if isinstance(rows, list) else []:
+                d = row[1] if isinstance(row, list) and len(row) > 1 and isinstance(row[1], dict) else {}
+                if d.get("api") and d.get("type") == "https" and d.get("uri"):
+                    liste.append(str(d["uri"]).rstrip("/"))
+        except Exception as exc:  # noqa: BLE001
+            print(f"[Discord] Invidious-Liste: {exc!r}", flush=True)
+        liste = liste or list(DC_INV_FEST)
+        _dc_yt.update(inv=liste, inv_t=time.time())
+    gut = _dc_yt.get("inv_gut")
+    if gut in liste:
+        liste.remove(gut)
+        liste.insert(0, gut)
+    return liste
+
+
+def _dc_invidious(s: str, t: dict) -> dict | None:
+    m = _DC_YT_ID.search(s or "")
+    vid, q = (m.group(1) if m else ""), ("" if m else (t.get("suche") or t.get("titel") or ""))
+    if not vid and not q:
+        return None
+    for inst in _dc_inv_instanzen()[:6]:
+        try:
+            with httpx.Client(timeout=8.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as c:
+                v = vid
+                if not v:
+                    items = [x for x in (c.get(inst + "/api/v1/search", params={"q": q, "type": "video"}).json() or [])
+                             if isinstance(x, dict) and x.get("videoId")]
+                    if not items:
+                        continue
+                    v = items[0]["videoId"]
+                j = c.get(f"{inst}/api/v1/videos/{v}", params={"local": "true"}).json()
+                fm = [f for f in (j.get("adaptiveFormats") or []) if str(f.get("type", "")).startswith("audio/") and f.get("url")]
+                if not fm:
+                    continue
+                fm.sort(key=lambda f: int(f.get("bitrate") or 0), reverse=True)
+                u = str(fm[0]["url"])
+                if u.startswith("/"):
+                    u = inst + u
+                if c.get(u, headers={"Range": "bytes=0-1"}).status_code >= 400:  # liefert der Spiegel wirklich Ton?
+                    continue
+                _dc_yt["inv_gut"] = inst
+                print(f"[Discord] YouTube über Spiegel {inst}: {j.get('title') or v}", flush=True)
+                bild = next((b.get("url") for b in (j.get("videoThumbnails") or []) if b.get("quality") in ("high", "medium")), "") or ""
+                return {"stream": u, "headers": {}, "titel": j.get("title") or t.get("titel") or "", "dauer": j.get("lengthSeconds") or t.get("dauer") or 0,
+                        "url": f"https://www.youtube.com/watch?v={v}", "bild": (inst + bild) if bild.startswith("/") else bild or t.get("bild") or "",
+                        "live": bool(j.get("liveNow")), "ueber": inst}
+        except Exception as exc:  # noqa: BLE001
+            print(f"[Discord] Spiegel {inst}: {str(exc)[:150]}", flush=True)
+    return None
+
+
+def _dc_yt_umweg(s: str, t: dict) -> dict | None:
+    """YouTube blockt: andere Clients, dann Spiegel."""
+    reihe = list(DC_YT_CLIENTS)
+    if _dc_yt.get("client") in reihe:
+        reihe.remove(_dc_yt["client"])
+        reihe.insert(0, _dc_yt["client"])
+    for cl in reihe:
+        try:
+            out = _dc_info_aus(_dc_ytdlp_info(s, clients=list(cl)), s, t)
+            if out:
+                _dc_yt["client"] = cl
+                print(f"[Discord] YouTube über Client {'/'.join(cl)}", flush=True)
+                return out
+        except Exception as exc:  # noqa: BLE001
+            if not _dc_yt_gesperrt(exc):
+                break
+    return _dc_invidious(s, t)
+
+
 def _dc_stream_sync(t: dict) -> dict:
-    """Stream-Adresse holen. Suche: YouTube, sonst SoundCloud. Direkte Audio-Adressen (Radio) gehen ohne yt-dlp."""
+    """Stream-Adresse holen. Suche: YouTube (bei Sperre andere Wege), sonst SoundCloud. Direkte Audio-Adressen (Radio) gehen ohne yt-dlp."""
     src = t.get("url") or ""
     if src and t.get("direkt"):
         return {"stream": src, "headers": {}, "titel": t.get("titel") or src, "dauer": 0, "url": src, "bild": t.get("bild") or "", "live": True}
     if src and _re.search(r"\.(mp3|aac|ogg|opus|m3u8?|pls|flac|wav)(\?|$)|/(stream|listen|live)\b|icecast|shoutcast|radio", src, _re.I) \
             and not _re.search(r"youtu|soundcloud|bandcamp|twitch|vimeo", src, _re.I):
         return {"stream": src, "headers": {}, "titel": t.get("titel") or src.rsplit("/", 1)[-1], "dauer": 0, "url": src}
-    tries = [("", src)] if src else [("YouTube", f"ytsearch1:{t.get('suche')}"), ("SoundCloud", f"scsearch1:{t.get('suche')}")]
+    tries = [("", src)] if src else [("YouTube", f"ytsearch1:{t.get('suche')}"), ("SoundCloud", f"scsearch5:{t.get('suche')}")]
     if not src and t.get("nur"):
         tries = [x for x in tries if x[0].lower() == t["nur"]]
     gruende = []
     for wo, s in tries:
+        ist_yt = wo == "YouTube" or bool(_re.search(r"youtu\.?be", s, _re.I))
         try:
-            info = _dc_ytdlp_info(s)
-            if info.get("entries"):
-                info = next((e for e in info["entries"] if e), None) or {}
-            if info.get("url"):
-                return {"stream": info["url"], "headers": info.get("http_headers") or {}, "titel": info.get("title") or t.get("titel") or "",
-                        "dauer": info.get("duration") or t.get("dauer") or 0, "url": info.get("webpage_url") or s,
-                        "bild": info.get("thumbnail") or t.get("bild") or "", "live": bool(info.get("is_live"))}
+            # SoundCloud: viele Treffer sind DRM-geschützt (Go+) -> bis zu 5 Treffer, gesperrte überspringen
+            info = _dc_ytdlp_info(s, fehler_ueberspringen=s.startswith("scsearch"),
+                                  clients=list(_dc_yt["client"]) if ist_yt and _dc_yt.get("client") else None)
+            if s.startswith("scsearch") and "entries" in info and not any(info["entries"] or []):
+                raise RuntimeError("keine frei abspielbare Version (Treffer sind DRM-geschützt oder fehlen)")
+            out = _dc_info_aus(info, s, t)
+            if out:
+                return out
             g = "nichts gefunden" if not info else "keine Stream-Adresse"
         except Exception as exc:  # noqa: BLE001
             print(f"[Discord] yt-dlp {wo or 'Link'}: {str(exc)[:300]}", flush=True)
             g = _dc_grund(exc)
+            if ist_yt and _dc_yt_gesperrt(exc):
+                out = _dc_yt_umweg(s, t)
+                if out:
+                    return out
+                g += " Andere YouTube-Zugänge und Spiegel gingen auch nicht."
         gruende.append(f"{wo}: {g}" if wo else g)
     raise _DcNichtAbspielbar(t.get("titel") or t.get("suche") or src, "; ".join(gruende))
 
@@ -1481,6 +1593,46 @@ def _dc_source(discord, info: dict, vol: int, start: float = 0.0, key: str = "x"
     return _dc_zaehler_kl(discord)(inner, start, log_pfad, logf, proc)
 
 
+async def _dc_verbinden(ch):
+    """In den Sprachkanal: Verbindung, die nur noch halb da ist (Kanal gesetzt, aber nicht verbunden), erst ganz trennen.
+    Sonst hängt move_to() in denselben Kanal bis zur Zeitüberschreitung (TimeoutError im 24/7-Kanal)."""
+    _dc_voice_log()
+    vc = ch.guild.voice_client
+    if vc and vc.is_connected():
+        if vc.channel and vc.channel.id != ch.id:
+            await vc.move_to(ch)
+        return vc
+    if vc:
+        try:
+            await vc.disconnect(force=True)
+        except Exception:  # noqa: BLE001
+            pass
+        await asyncio.sleep(1.0)
+    return await ch.connect(self_deaf=True, timeout=30.0)
+
+
+def _dc_vgrund(exc: BaseException) -> str:
+    if isinstance(exc, asyncio.TimeoutError):
+        return ("Zeitüberschreitung bei der Sprachverbindung (Discord antwortet nicht oder UDP zum Sprachserver ist gesperrt). "
+                "Genaueres steht in den Zeilen [Discord-Ton] der Konsole.")
+    return str(exc)[:200] or repr(exc)
+
+
+def _dc_voice_log() -> None:
+    """Meldungen der Sprachverbindung von discord.py (Schließ-Codes, Wiederverbinden) in der Konsole zeigen."""
+    if _dc_js.get("vlog"):
+        return
+    _dc_js["vlog"] = True
+    import logging as _logging  # noqa: PLC0415
+    hd = _logging.StreamHandler(_sys.stdout)
+    hd.setFormatter(_logging.Formatter("[Discord-Ton] %(message)s"))
+    for name in ("discord.voice_state", "discord.voice_client", "discord.player"):
+        lg = _logging.getLogger(name)
+        lg.setLevel(_logging.INFO)
+        lg.addHandler(hd)
+        lg.propagate = False
+
+
 def _dc_sprech_hinweis(g, ch) -> str:
     """Discord-seitige Gründe, warum man den Bot nicht hört (Recht „Sprechen“, Server-Stumm, Stage-Zuhörer)."""
     me = getattr(g, "me", None)
@@ -1530,7 +1682,7 @@ async def _dc_ton_waechter(p: dict, gen: int, src, info: dict, versuch: int) -> 
         log = _dc_ff_log(src)
         print(f"[Discord] Kein Ton nach {DC_TON_PRUEF_S:.0f} s ({titel}): {log or 'ffmpeg meldet nichts'}", flush=True)
         seite = cur.get("url") or ""
-        if versuch == 0 and seite.startswith("http") and not info.get("live") and not cur.get("direkt"):
+        if versuch == 0 and seite.startswith("http") and not info.get("live") and not cur.get("direkt") and not info.get("ueber"):
             await _dc_say(p, f"🔇 Bei „{titel}“ kommt kein Ton an, ich versuche es auf einem anderen Weg …")
             await _dc_start_source(p, vc, {**info, "pipe": seite}, src.start, versuch=1)
             return
@@ -1825,13 +1977,9 @@ async def dc_play(query: str, bot: str = "", server: str = "", kanal: str = "", 
     if not tracks:
         return {"fehler": f"Zu „{query}“ habe ich nichts gefunden."}
     try:
-        vc = g.voice_client
-        if vc and vc.channel and vc.channel.id != ch.id:
-            await vc.move_to(ch)
-        elif not vc or not vc.is_connected():
-            vc = await ch.connect(self_deaf=True, timeout=20.0)
+        vc = await _dc_verbinden(ch)
     except Exception as exc:  # noqa: BLE001
-        return {"fehler": f"Ich komme nicht in den Sprachkanal „{ch.name}“: {str(exc)[:200]}"}
+        return {"fehler": f"Ich komme nicht in den Sprachkanal „{ch.name}“: {_dc_vgrund(exc)}"}
     await _dc_sprechen_lassen(g, ch)
     hin = _dc_sprech_hinweis(g, ch)
     if hin:
@@ -2658,16 +2806,14 @@ async def _dc_bleiben(bid: str, warten: float = 0.0) -> None:
         try:
             if vc and vc.channel and vc.channel.id == ch.id and vc.is_connected():
                 return
-            if vc and vc.channel:
+            if vc and vc.channel and vc.is_connected():
                 p = _dc_player.get((b["id"], ch.guild.id)) or {}
                 if p.get("cur") and (vc.is_playing() or vc.is_paused()):
                     return  # spielt gerade woanders: nach der Musik zurück
-                await vc.move_to(ch)
-            else:
-                await ch.connect(self_deaf=True, timeout=20.0)
+            await _dc_verbinden(ch)
             event(f"Discord: {b.get('name')} ist im 24/7-Kanal {ch.name}")
         except Exception as exc:  # noqa: BLE001
-            print(f"[Discord] 24/7-Kanal: {exc!r}", flush=True)
+            print(f"[Discord] 24/7-Kanal {b.get('name')} › {ch.name}: {_dc_vgrund(exc)}", flush=True)
 
 
 async def dc_beitreten(bot: str, kanal: str) -> dict:
@@ -2677,15 +2823,10 @@ async def dc_beitreten(bot: str, kanal: str) -> dict:
     ch = _dc_voice_by_id(cl, kanal)
     if not ch:
         return {"fehler": "Sprachkanal nicht gefunden."}
-    vc = ch.guild.voice_client
     try:
-        if vc and vc.channel:
-            if vc.channel.id != ch.id:
-                await vc.move_to(ch)
-        else:
-            await ch.connect(self_deaf=True, timeout=20.0)
+        await _dc_verbinden(ch)
     except Exception as exc:  # noqa: BLE001
-        return {"fehler": f"Ich komme nicht in „{ch.name}“: {str(exc)[:160]}"}
+        return {"fehler": f"Ich komme nicht in „{ch.name}“: {_dc_vgrund(exc)}"}
     p = _dc_player.get((b["id"], ch.guild.id))
     if p:
         p["kanal_name"] = ch.name
