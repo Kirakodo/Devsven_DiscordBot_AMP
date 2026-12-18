@@ -3143,18 +3143,39 @@ async def dc_dsv_sync() -> dict:
         await dc_start(bid)
     for c in j.get("befehle") or []:
         if isinstance(c, dict):
-            _dc_sync["erledigt"].append({"id": c.get("id"), **(await _dc_befehl(c))})
+            _dc_sync["erledigt"].append({"id": c.get("id"), **(await _dc_befehl_kurz(c))})
     try:
         await _dc_auto_rollen()
     except Exception as exc:  # noqa: BLE001
         print(f"[Discord] Rollen: {exc!r}", flush=True)
     for b in _dc_bots():
         if _dc_status(b["id"]) == "online":
-            await _dc_bleiben(b["id"])
+            asyncio.create_task(_dc_bleiben(b["id"]))  # nicht warten: Sprachverbindung darf den Abgleich nicht aufhalten
             if time.time() - float((_dc_run.get(b["id"]) or {}).get("profil_t") or 0) > 300:  # Banner/Info alle 5 Min neu lesen
                 asyncio.create_task(_dc_profil_lesen(b["id"]))
     await _dca_sync_rein(j, raus)
     return {"ok": True, "bots": len(_dc_bots()), "befehle": len(j.get("befehle") or [])}
+
+
+DC_BEFEHL_WARTEN = 8.0
+
+
+async def _dc_befehl_kurz(c: dict) -> dict:
+    """Befehl von devsven.de: höchstens DC_BEFEHL_WARTEN Sekunden warten, dann im Hintergrund weiterlaufen lassen.
+    Abspielen kann dauern (YouTube-Umwege, Sprachverbindung) und darf den Abgleich nicht blockieren."""
+    task = asyncio.ensure_future(_dc_befehl(c))
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), timeout=DC_BEFEHL_WARTEN)
+    except asyncio.TimeoutError:
+        def _fertig(t):
+            try:
+                r = t.result()
+                if isinstance(r, dict) and r.get("fehler"):
+                    print(f"[Discord] Befehl {c.get('aktion') or c.get('was') or ''}: {r['fehler']}", flush=True)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[Discord] Befehl im Hintergrund: {exc!r}", flush=True)
+        task.add_done_callback(_fertig)
+        return {"ok": True, "meldung": "Läuft, das dauert einen Moment."}
 
 
 async def _dc_befehl(c: dict) -> dict:

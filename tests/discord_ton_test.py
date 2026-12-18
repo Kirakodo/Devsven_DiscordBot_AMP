@@ -259,6 +259,23 @@ async def main():
     check(gleich is neu and neu.log == [], "verbunden im selben Kanal -> nichts tun (kein move_to)")
     check("UDP" in h._dc_vgrund(h.asyncio.TimeoutError()), "TimeoutError bekommt einen verständlichen Grund")
 
+    # 4c) langsamer Befehl von devsven.de blockiert den Abgleich nicht
+    alt_bef, alt_w = h._dc_befehl, h.DC_BEFEHL_WARTEN
+    fertig = []
+
+    async def langsam(c):
+        await asyncio.sleep(1.0)
+        fertig.append(c["id"])
+        return {"ok": True}
+
+    h._dc_befehl, h.DC_BEFEHL_WARTEN = langsam, 0.2
+    t0 = h.time.time()
+    r = await h._dc_befehl_kurz({"id": 7})
+    check(h.time.time() - t0 < 0.6 and r.get("ok") and "Moment" in r.get("meldung", ""), "langsamer Befehl: Abgleich wartet nur kurz")
+    await asyncio.sleep(1.1)
+    check(fertig == [7], "Befehl läuft im Hintergrund zu Ende")
+    h._dc_befehl, h.DC_BEFEHL_WARTEN = alt_bef, alt_w
+
     # 5) echter Start: Zähler + Wächter hängen an der Wiedergabe, Ansicht zeigt ton/fehler
     p, g = setup()
     p["cur"] = {"titel": "T", "url": ""}
