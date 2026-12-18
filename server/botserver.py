@@ -5884,7 +5884,10 @@ async def dca_ticket_web(b, w: dict) -> dict | None:
     t = {"nr": nr, "bid": b["id"], "gid": str(g.id), "server": g.name, "ch": str(ch.id), "uid": "", "name": str(w.get("name") or "devsven.de")[:80],
          "kat": kat, "offen": True, "t": time.time(), "quelle": "devsven", "web_id": wid}
     _dca_ticket_save(t)
-    em = discord.Embed(title=f"🌐 Fehlermeldung #{nr}: {str(w.get('betreff') or kat)[:200]}", description=str(w.get("text") or "")[:3900], color=0xFAA61A)
+    anfrage = kat == "Kunden-Anfrage"   # Frage aus dem Kunden-Bereich von devsven.de (kein Fehler)
+    art = "🎫 Kunden-Anfrage" if anfrage else "🌐 Fehlermeldung"
+    em = discord.Embed(title=f"{art} #{nr}: {str(w.get('betreff') or kat)[:200]}", description=str(w.get("text") or "")[:3900],
+                       color=0x3FB6FF if anfrage else 0xFAA61A)
     for k, n in (("app", "App"), ("seite", "Seite"), ("version", "Version"), ("name", "Von")):
         if w.get(k):
             em.add_field(name=n, value=str(w[k])[:200])
@@ -5894,7 +5897,7 @@ async def dca_ticket_web(b, w: dict) -> dict | None:
     await ch.send("💬 Alles, was ihr hier schreibt, geht als Antwort an die Person auf devsven.de zurück (`/antwort` geht auch ohne Message Content Intent).")
     hin = _dca_ch(g, c["web_kanal"])
     if hin:
-        await hin.send(f"🌐 Neue Fehlermeldung von devsven.de: {ch.mention}")
+        await hin.send(f"{art.split(' ', 1)[0]} Neue {art.split(' ', 1)[1]} von devsven.de: {ch.mention}")
     _dca_log(b, g, "tickets", f"Web-Ticket #{nr} von devsven.de: {ch.mention}", t["name"])
     return t
 
