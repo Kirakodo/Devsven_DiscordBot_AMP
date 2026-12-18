@@ -221,13 +221,44 @@ async def dcb_spotify(request: Request):
 
 
 # ---------------- Brücke: regelmäßig bei Jarvis melden ----------------
+def _yt_cookies_schreiben(text: str, h: str) -> None:
+    """YouTube-Cookies von Jarvis übernehmen. Die Kopie bleibt hier, auch wenn Jarvis oder HA ausfallen."""
+    if not text.startswith("# Netscape HTTP Cookie File"):
+        return
+    DC_DIR.mkdir(parents=True, exist_ok=True)
+    (DC_DIR / "cookies.txt").write_text(text, encoding="utf-8")
+    _kv_set("yt_hash", h)
+    print("[Bots] YouTube-Cookies von Jarvis übernommen.", flush=True)
+
+
+def _bs_heim(quelle: str) -> dict | None:
+    """Heimweg: Jarvis lässt Home Assistant zuhause den Ton holen, der Bot spielt ihn von Jarvis (läuft im Hilfs-Thread)."""
+    c = _jv_conf()
+    if not c["url"] or _jv.get("online") is False:
+        return None
+    with httpx.Client(timeout=60.0, verify=not c["insecure"], follow_redirects=True) as hc:
+        r = hc.post(c["url"] + "/j/discord/bruecke", json={"art": "heim_ton", "quelle": quelle},
+                    headers={"X-Bot-Key": c["key"], "User-Agent": "DiscordBotServer/1.0"})
+    j = r.json() if r.status_code == 200 else {"fehler": f"HTTP {r.status_code}"}
+    if not isinstance(j, dict) or j.get("fehler") or not j.get("pfad"):
+        raise RuntimeError(str((j or {}).get("fehler") or "keine Antwort"))
+    return {**j, "stream": c["url"] + j["pfad"]}
+
+
+_dc_heim_fn = _bs_heim
+
+
 async def _jv_loop() -> None:
     await asyncio.sleep(5)
     while True:
         try:
             if _jv_conf()["url"]:
-                r = await _jv_call("ping", status={"version": BOT_VERSION, "bots": dcb_status()["bots"]})
+                yt = _dc_yt_status()
+                r = await _jv_call("ping", status={"version": BOT_VERSION, "bots": dcb_status()["bots"], "yt": yt},
+                                   yt_hash=_kv_get("yt_hash", "") if yt.get("cookies") else "")
                 if r:
+                    if r.get("yt_cookies"):
+                        _yt_cookies_schreiben(str(r["yt_cookies"]), str(r.get("yt_hash") or ""))
                     await _jv_flush()
                     s = _secrets_load()
                     rt = s.get("spotify_refresh_token", "")
@@ -339,9 +370,19 @@ _server_ref: dict = {}
 _EXIT = {"code": 0}
 
 
+DCB_STOP_MAX = 12.0  # Sekunden: so lange darf das Beenden höchstens dauern (AMP „Stop“ soll nicht ewig hängen)
+
+
 def _dcb_beenden(code: int) -> None:
     _EXIT["code"] = code
     srv = _server_ref.get("srv")
+
+    def _notaus():  # hängt etwas (Sprachverbindung, yt-dlp im Hilfs-Thread, offene Verbindung): hart beenden
+        time.sleep(DCB_STOP_MAX)
+        print(f"Bot-Server beendet (nach {int(DCB_STOP_MAX)} s hart beendet).", flush=True)
+        os._exit(code)
+
+    threading.Thread(target=_notaus, daemon=True, name="notaus").start()
     if srv:
         srv.should_exit = True
     else:
@@ -404,7 +445,7 @@ def main() -> None:
     cert = _zertifikat()
     proto = "https" if cert else "http"
     config = uvicorn.Config(app, host=_env("DCB_HOST", "0.0.0.0"), port=DCB_PORT, log_level=_env("DCB_LOG_LEVEL", "warning"),
-                            ssl_certfile=cert[0] if cert else None, ssl_keyfile=cert[1] if cert else None)
+                            ssl_certfile=cert[0] if cert else None, ssl_keyfile=cert[1] if cert else None, timeout_graceful_shutdown=3)
     srv = uvicorn.Server(config)
     _server_ref["srv"] = srv
     _bot_key()
@@ -423,7 +464,8 @@ def main() -> None:
         asyncio.get_running_loop().create_task(_bereit())
         await srv.serve()
     asyncio.run(_run())
-    _sys.exit(_EXIT["code"])
+    print("Bot-Server beendet.", flush=True)
+    os._exit(_EXIT["code"])  # nicht auf Hilfs-Threads warten (yt-dlp, Token-Helfer)
 
 
 import hashlib

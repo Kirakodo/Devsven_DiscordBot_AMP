@@ -25,6 +25,7 @@ shutil.copy2(ROOT / "server" / "botserver.py", tmp / "hud_server.py")
 for k in [k for k in os.environ if k.startswith(("JARVIS_", "OPENJARVIS_"))]:
     os.environ.pop(k)
 os.environ["JARVIS_DISCORD_OFF"] = "1"
+os.environ["JARVIS_DC_POT"] = "0"
 os.chdir(tmp)
 sys.path.insert(0, str(tmp))
 import hud_server as h  # noqa: E402
@@ -258,6 +259,78 @@ async def main():
     gleich = await h._dc_verbinden(k)
     check(gleich is neu and neu.log == [], "verbunden im selben Kanal -> nichts tun (kein move_to)")
     check("UDP" in h._dc_vgrund(h.asyncio.TimeoutError()), "TimeoutError bekommt einen verständlichen Grund")
+
+    # 4b2) Discord bestätigt den Beitritt nicht (Bot_System im 24/7-Kanal): Rechte prüfen, Geister-Eintrag abmelden, klarer Grund
+    class P2:
+        def __init__(self, connect=True, view=True):
+            self.connect, self.view_channel, self.move_members, self.speak = connect, view, False, True
+
+    class Ich:
+        def __init__(self, im_kanal=False):
+            self.voice = type("V", (), {"channel": object()})() if im_kanal else None
+
+        def is_timed_out(self):
+            return False
+
+    class Gilde2:
+        def __init__(self, me):
+            self.me, self.voice_client, self.vs = me, None, []
+
+        async def change_voice_state(self, channel=None):
+            self.vs.append(channel)
+
+    class K2:
+        id, name, user_limit, members = 11, "24/7", 0, []
+
+        def __init__(self, g, perms, haengt=False):
+            self.guild, self._p, self.haengt = g, perms, haengt
+
+        def permissions_for(self, me):
+            return self._p
+
+        async def connect(self, **kw):
+            if self.haengt:
+                raise h.asyncio.TimeoutError()
+            return "vc"
+
+    g2 = Gilde2(Ich())
+    try:
+        await h._dc_verbinden(K2(g2, P2(connect=False)))
+        check(False, "ohne Recht Verbinden -> Fehler")
+    except h._DcKeinZutritt as exc:
+        check("Verbinden" in str(exc) and "Berechtigungen" in str(exc), f"fehlendes Recht „Verbinden“ wird genannt ({exc})")
+    k3 = K2(g2, P2())
+    k3.user_limit, k3.members = 2, [1, 2]
+    try:
+        await h._dc_verbinden(k3)
+        check(False, "voller Kanal -> Fehler")
+    except h._DcKeinZutritt as exc:
+        check("voll" in str(exc), "voller Kanal wird genannt")
+    g3 = Gilde2(Ich(im_kanal=True))
+    alt_sleep = h.asyncio.sleep
+
+    async def schnell(t, *a, **k):
+        return await alt_sleep(0)
+
+    h.asyncio.sleep = schnell
+    try:
+        check(await h._dc_verbinden(K2(g3, P2())) == "vc" and g3.vs == [None], "Discord führt den Bot noch im Kanal -> erst abmelden, dann rein")
+        g4 = Gilde2(Ich())
+        try:
+            await h._dc_verbinden(K2(g4, P2(), haengt=True))
+            check(False, "keine Bestätigung -> Fehler")
+        except h._DcKeinZutritt as exc:
+            check("nicht bestätigt" in str(exc) and "Rechte" in str(exc) and g4.vs == [None], f"keine Bestätigung von Discord -> klarer Grund, abgemeldet ({exc})")
+        h._dc_js["v_ok"] = h.time.time() + 5
+        try:
+            await h._dc_verbinden(K2(Gilde2(Ich()), P2(), haengt=True))
+        except h._DcKeinZutritt:
+            check(False, "nach Bestätigung hängt der Sprachserver -> TimeoutError (UDP)")
+        except h.asyncio.TimeoutError:
+            check(True, "nach Bestätigung hängt der Sprachserver -> TimeoutError (UDP)")
+        h._dc_js["v_ok"] = 0
+    finally:
+        h.asyncio.sleep = alt_sleep
 
     # 4c) langsamer Befehl von devsven.de blockiert den Abgleich nicht
     alt_bef, alt_w = h._dc_befehl, h.DC_BEFEHL_WARTEN
