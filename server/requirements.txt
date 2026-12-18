@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+httpx
+cryptography
+discord.py[voice]>=2.7
+davey
+PyNaCl
+yt-dlp
+imageio-ffmpeg

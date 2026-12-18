@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Discord-Bot-Server fuer AMP: startet den Dienst und bleibt im Vordergrund.
+# - Konsole: Befehle gehen an den Dienst (hilfe, status, bots, start/stop NAME, schluessel, update, stop).
+# - Absturz: Neustart nach kurzer Pause (die Bots sollen immer laufen).
+# - Selbst-Update: Der Dienst beendet sich mit Code 42 und legt data/selfupdate.req an (Zeile 1: Commit).
+#   Dann: neuen Stand laden, install.sh, neu starten. Klappt etwas nicht, bleibt der alte Stand.
+set -uo pipefail
+
+R="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$R"
+mkdir -p data/logs
+source app/server/progress.sh
+export DCB_DATA_DIR="$R/data"
+export PYTHONUNBUFFERED=1
+
+if [[ ! -x .venv/bin/python ]]; then
+  echo "FEHLER: Noch nicht installiert. Bitte in AMP zuerst 'Update' klicken."
+  exit 1
+fi
+
+self_update() {
+  local sha why ok=0 t0=$SECONDS
+  { read -r sha; read -r why; } < data/selfupdate.req 2>/dev/null
+  rm -f data/selfupdate.req
+  if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then echo "[Update] Ungueltige Anfrage, ignoriert."; return 1; fi
+  echo "[Update] Neuer Stand ${sha:0:7} (${why:-automatisch})."
+  rm -rf app.new app.tgz
+  echo "[Update 1/3] Dateien laden"
+  if dl "https://codeload.github.com/${DCB_REPO:-Kirakodo/Devsven_DiscordBot_AMP}/tar.gz/$sha" app.tgz \
+     && mkdir app.new && tar -xzf app.tgz -C app.new --strip-components=1 && [[ -f app.new/server/start.sh ]]; then
+    cp -f app/BRANCH app.new/BRANCH 2>/dev/null || true
+    echo "$sha" > app.new/VERSION
+    rm -rf app.alt && mv app app.alt && mv app.new app
+    echo "[Update 2/3] Installieren (laedt nur Geaendertes)"
+    if bash app/server/install.sh; then
+      ok=1; rm -rf app.alt
+    else
+      echo "[Update] FEHLER bei der Installation. Der alte Stand wird wiederhergestellt."
+      rm -rf app && mv app.alt app
+    fi
+  else
+    echo "[Update] FEHLER: Neuer Stand konnte nicht geladen werden. Der alte Stand bleibt."
+  fi
+  rm -rf app.new app.tgz
+  echo "[Update 3/3] $([[ $ok == 1 ]] && echo "Fertig in $(_dur $((SECONDS - t0))).") Bot-Server startet neu ..."
+}
+
+PID=""
+stop_all() {
+  [[ -n "$PID" ]] && kill -TERM "$PID" 2>/dev/null && wait "$PID" 2>/dev/null
+  echo "Bot-Server ist beendet."
+  exit 0
+}
+trap stop_all TERM INT
+
+exec 3<&0   # Konsole an den Dienst durchreichen (Hintergrund-Jobs bekaemen sonst /dev/null)
+FAILS=0
+while :; do
+  T=$SECONDS
+  .venv/bin/python -I app/server/botserver.py <&3 &
+  PID=$!
+  wait "$PID"; RC=$?
+  PID=""
+  if [[ $RC == 42 && -f data/selfupdate.req ]]; then
+    self_update
+    exec bash "$R/app/server/start.sh"
+  fi
+  if [[ $RC == 0 ]]; then
+    echo "Bot-Server ist beendet."
+    exit 0
+  fi
+  (( SECONDS - T > 300 )) && FAILS=0
+  FAILS=$((FAILS + 1))
+  if (( FAILS > 5 )); then
+    echo "FEHLER: Bot-Server stuerzt immer wieder ab (Code $RC). Letzte Zeilen oben. Stopp."
+    exit 1
+  fi
+  echo "Bot-Server wurde beendet (Code $RC). Neustart in $((FAILS * 5)) s ($FAILS/5) ..."
+  sleep $((FAILS * 5))
+done
