@@ -1094,7 +1094,7 @@ def _dc_grund(exc: BaseException | str) -> str:
     if "yt-dlp ließ sich nicht installieren" in lo:
         return t[:200]
     if "timed out" in lo or "timeout" in lo or "name resolution" in lo or "getaddrinfo" in lo or "connection refused" in lo \
-            or "connection reset" in lo or "network is unreachable" in lo:
+            or "connection reset" in lo or "network is unreachable" in lo or ("connection to tcp://" in lo and "failed" in lo):
         return "Keine Verbindung zur Quelle (Zeitüberschreitung/Netz)."
     t = _re.sub(r"^(?:ERROR:\s*)?(?:\[[^\]]+\]\s*(?:[\w-]+:\s*)?)?", "", t)
     return t[:200] or "unbekannter Fehler"
