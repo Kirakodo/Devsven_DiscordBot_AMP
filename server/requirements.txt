@@ -3,7 +3,7 @@ uvicorn[standard]
 httpx
 cryptography
 discord.py[voice]>=2.7
-davey
+davey>=0.1.4,<0.2  # 0.2 passt nicht zu discord.py 2.7.1 (DAVE nie bereit -> kein Ton)
 PyNaCl
 yt-dlp
 imageio-ffmpeg

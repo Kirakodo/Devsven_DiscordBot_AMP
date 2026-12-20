@@ -18,7 +18,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Pakete
-        run: python -m pip install fastapi uvicorn httpx cryptography "discord.py[voice]>=2.7" davey PyNaCl psutil numpy pillow python-multipart imageio-ffmpeg
+        run: python -m pip install fastapi uvicorn httpx cryptography "discord.py[voice]>=2.7" "davey>=0.1.4,<0.2" PyNaCl psutil numpy pillow python-multipart imageio-ffmpeg
       - name: botserver.py ist aus den Teilen gebaut
         run: |
           cp server/botserver.py /tmp/vorher.py
@@ -34,6 +34,8 @@ jobs:
         run: python tests/discord_ton_test.py
       - name: "Discord-Musik: YouTube-Suche ohne 403-Schleife"
         run: python tests/youtube_suche_test.py
+      - name: "Discord-Ton: davey passt zu discord.py (DAVE)"
+        run: python tests/dave_test.py
       - name: Discord-Automatik wie in Jarvis
         run: python tests/discord_auto_test.py
       - name: Discord eigene Automatisierungen wie in Jarvis
