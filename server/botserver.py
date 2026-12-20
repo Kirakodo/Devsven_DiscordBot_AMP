@@ -4330,6 +4330,7 @@ async def _dc_verknuepfen(code: str, uid, name: str) -> str:
 
 DC_SYNC_TAKT_S = 10.0  # normaler Abgleich mit devsven.de
 DC_SYNC_FEHLER_S = 15.0  # nach Fehler wieder probieren (früher 60 s: dann zeigte devsven.de „antwortet nicht“ und sperrte die Knöpfe)
+DC_SYNC_NACH_BEFEHL_S = 3.0  # nach Befehlen (z. B. nächster Titel) den neuen Stand noch einmal melden
 
 
 async def _dc_sync_loop() -> None:
@@ -4354,6 +4355,8 @@ async def _dc_sync_loop() -> None:
                 print(f"[Discord] Abgleich mit devsven.de dauerte {dauer:.0f} s (devsven.de oder der Server ist gerade langsam).", flush=True)
             if (r or {}).get("befehle"):  # Ergebnisse der Befehle gleich zurückmelden, nicht erst in 10 s
                 ev.set()
+                # nächster Titel lädt ein paar Sekunden: dann den neuen Stand noch einmal melden
+                asyncio.get_running_loop().call_later(DC_SYNC_NACH_BEFEHL_S, ev.set)
         except Exception as exc:  # noqa: BLE001
             fehlt = isinstance(exc, DsvError) and "fehlt" in str(exc)
             _dc_sync.update(ok=False, fehler=str(exc)[:200], naechst=time.time() + (300 if fehlt else DC_SYNC_FEHLER_S))
