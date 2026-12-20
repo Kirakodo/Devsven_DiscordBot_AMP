@@ -827,15 +827,58 @@ def _dc_fmt_t(sec) -> str:
 
 
 # ---------------- Pakete ----------------
+# davey 0.2 (Nov. 2026) hat die DAVE-Schnittstelle geändert: neue Schlüssel gelten erst nach prepare_transition/
+# execute_transition. discord.py 2.7.1 ruft das nicht auf -> Sitzung wird nie „bereit“, discord.py schickt den Ton dann
+# unverschlüsselt, und Discord verwirft ihn (Bot sitzt im Kanal, „spielt“, aber man hört nichts, kein grüner Ring).
+DC_DAVEY = "davey>=0.1.4,<0.2"
+_dc_davey_st: dict = {}
+
+
+def _dc_davey_passend() -> None:
+    """Vor dem ersten „import discord“: passt davey zu discord.py? Sonst die passende davey-Version installieren."""
+    if _dc_davey_st.get("ok") is not None:
+        return
+    _dc_davey_st["ok"] = True
+    try:
+        import importlib.metadata as _md  # noqa: PLC0415
+        import importlib.util as _iu  # noqa: PLC0415
+        try:
+            ver = _md.version("davey")
+        except _md.PackageNotFoundError:
+            return  # wird mit discord.py installiert (mit DC_DAVEY)
+        teile = [int(x) if x.isdigit() else 0 for x in ver.split(".")[:2]]
+        if tuple(teile) < (0, 2):
+            return
+        spec = _iu.find_spec("discord")
+        gw = Path(spec.origin).parent / "gateway.py" if spec and spec.origin else None
+        if gw and gw.exists() and "prepare_transition" in gw.read_text(encoding="utf-8", errors="replace"):
+            return  # neues discord.py kann davey 0.2
+        print(f"[Discord-Ton] davey {ver} passt nicht zu diesem discord.py (Ton würde unverschlüsselt verworfen). "
+              f"Installiere {DC_DAVEY} …", flush=True)
+        err = _pip_install(DC_DAVEY, timeout=180)
+        if err:
+            _dc_davey_st.update(ok=False, fehler=err[:200])
+            print(f"[Discord-Ton] davey ließ sich nicht wechseln: {err[:200]}", flush=True)
+            return
+        if "davey" in _sys.modules:  # schon geladen (Binärmodul): gilt erst nach Neustart
+            _dc_davey_st.update(ok=False, fehler="neustart")
+            print("[Discord-Ton] Passende davey-Version installiert, wirkt nach einem Neustart des Bot-Servers.", flush=True)
+        else:
+            print(f"[Discord-Ton] {DC_DAVEY} installiert.", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Discord-Ton] davey prüfen: {exc!r}", flush=True)
+
+
 def _dc_lib():
     """discord.py (mit Sprache + DAVE) bei Bedarf nachladen."""
+    _dc_davey_passend()
     try:
         import discord  # noqa: PLC0415
         if tuple(int(x) for x in discord.__version__.split(".")[:2]) >= (2, 7):
             return discord
     except (ImportError, ValueError):
         pass
-    err = _pip_install("discord.py[voice]>=2.7", "davey", "PyNaCl", upgrade=True)
+    err = _pip_install("discord.py[voice]>=2.7", DC_DAVEY, "PyNaCl", upgrade=True)
     if err:
         raise RuntimeError("discord.py ließ sich nicht installieren: " + err)
     for m in [m for m in _sys.modules if m == "discord" or m.startswith("discord.")]:
@@ -857,11 +900,11 @@ def _dc_pakete() -> dict:
             pass
     except ImportError:
         pass
+    import importlib.util as _iu  # noqa: PLC0415
     for mod, key in (("davey", "davey"), ("yt_dlp", "ytdlp")):
-        try:
-            __import__(mod)
-            out[key] = True
-        except ImportError:
+        try:  # nur nachsehen, nicht laden (davey erst nach der Versionsprüfung in _dc_lib laden)
+            out[key] = _iu.find_spec(mod) is not None
+        except (ImportError, ValueError):
             pass
     ver = out["discord"].split(".")
     out["bereit"] = bool(out["discord"] and len(ver) > 1 and ver[0].isdigit() and (int(ver[0]), int(ver[1] if ver[1].isdigit() else 0)) >= (2, 7)
@@ -2503,6 +2546,38 @@ async def _dc_start_source(p: dict, vc, info: dict, start: float, versuch: int =
     p["_src"], p["_src_gen"] = src, gen
     vc.play(src, after=_after)
     asyncio.ensure_future(_dc_ton_waechter(p, gen, src, info, versuch))
+    asyncio.ensure_future(_dc_dave_pruefen(vc))
+
+
+DC_DAVE_PRUEF_S = 6.0
+
+
+def _dc_dave_stand(vc) -> dict:
+    """Stand der Ende-zu-Ende-Verschlüsselung (DAVE) dieser Sprachverbindung."""
+    c = getattr(vc, "_connection", None)
+    v = int(getattr(c, "dave_protocol_version", 0) or 0)
+    return {"version": v, "bereit": (not v) or bool(getattr(c, "can_encrypt", False)),
+            "verbunden": bool(getattr(vc, "is_connected", lambda: False)())}
+
+
+async def _dc_dave_pruefen(vc) -> None:
+    """Ein paar Sekunden nach dem Start: kann discord.py den Ton verschlüsseln? Sonst verwirft Discord ihn still."""
+    await asyncio.sleep(DC_DAVE_PRUEF_S)
+    try:
+        st = _dc_dave_stand(vc)
+        if not st["verbunden"] or st["bereit"]:
+            return
+        try:
+            import importlib.metadata as _md  # noqa: PLC0415
+            dv = _md.version("davey")
+        except Exception:  # noqa: BLE001
+            dv = "?"
+        print(f"[Discord-Ton] Verschlüsselung (DAVE v{st['version']}) ist nach {DC_DAVE_PRUEF_S:.0f} s nicht bereit: Discord verwirft "
+              f"den Ton (davey {dv}). Der Bot-Server stellt davey beim nächsten Start auf {DC_DAVEY} um.", flush=True)
+        _dc_davey_st.pop("ok", None)
+        await asyncio.to_thread(_dc_davey_passend)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Discord-Ton] DAVE prüfen: {exc!r}", flush=True)
 
 
 async def _dc_say(p: dict, text: str):
