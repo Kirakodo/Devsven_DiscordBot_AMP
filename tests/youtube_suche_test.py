@@ -135,6 +135,13 @@ out = h._dc_stream_sync({"suche": "gar nichts", "titel": "gar nichts"})
 check(out.get("stream") == "https://sc.example/ton.mp3", f"SoundCloud als Ersatz ({out.get('stream')})")
 seite_code["v"] = 200
 
+# --- 5b) funktionierender YouTube-Weg gilt auch nach Neustart (kein „Requested format“-Umweg beim ersten Titel)
+h._dc_yt_weg_merken(("tv", "web_safari"), "0.0.0.0")
+h._dc_yt.update(client=None, netz=None, weg_geladen=False)
+h._dc_yt_weg_laden()
+check(h._dc_yt.get("client") == ("tv", "web_safari") and h._dc_yt.get("netz") == "0.0.0.0", f"gemerkter Weg nach Neustart ({h._dc_yt.get('client')})")
+h._dc_yt.update(client=None, netz=None)
+
 # --- 6) Ton-Suche wiederholt einen Such-API-Fehler nicht mit allen Clients
 aufrufe.clear()
 check(h._dc_yt_ton_suchen("ytsearch1:x", {}) is None and len(aufrufe) == 1, f"Such-API-Fehler -> sofort aufhören ({len(aufrufe)} Versuche)")
