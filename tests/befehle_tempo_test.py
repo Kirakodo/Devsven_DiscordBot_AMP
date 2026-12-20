@@ -48,7 +48,7 @@ async def befehle():
 
     async def langsam(c):
         reihenfolge.append(("start", c["id"]))
-        await asyncio.sleep(0.4 if c["id"] == "a" else 0.05)
+        await asyncio.sleep(2.0 if c["id"] == "a" else 0.05)  # langsamer Befehl (Abspielen)
         reihenfolge.append(("ende", c["id"]))
         return {"ok": True, "meldung": c["id"]}
     h._dc_befehl = langsam
@@ -63,14 +63,14 @@ async def befehle():
         runde["n"] += 1
         if runde["n"] == 1:
             return {"ok": True, "befehle": [{"id": "a", "aktion": "steuern"}, {"id": "b", "aktion": "steuern"}]}
-        await asyncio.sleep(0.6)  # langsamer Abgleich: Befehle werden währenddessen fertig
+        await asyncio.sleep(2.5)  # langsamer Abgleich: Befehle werden währenddessen fertig
         return {"ok": True}
     h._dc_dsv = fake_dsv
     h._dc_sync["erledigt"].clear()
     t0 = time.time()
     r = await h.dc_dsv_sync()
-    check(time.time() - t0 < 0.3 and r.get("befehle") == 2, f"Abgleich wartet nicht auf die Befehle ({time.time() - t0:.2f} s)")
-    await h.dc_dsv_sync()  # läuft 0,6 s, in der Zeit werden a und b fertig
+    check(time.time() - t0 < 1.5 and r.get("befehle") == 2, f"Abgleich wartet nicht auf die Befehle ({time.time() - t0:.2f} s)")
+    await h.dc_dsv_sync()  # läuft 2,5 s, in der Zeit werden a und b fertig
     check(reihenfolge == [("start", "a"), ("ende", "a"), ("start", "b"), ("ende", "b")], f"Befehle der Reihe nach: {reihenfolge}")
     erl = [e.get("id") for e in h._dc_sync["erledigt"]]
     check(erl == ["a", "b"], f"Während des Abgleichs fertig gewordene Ergebnisse bleiben fürs nächste Mal: {erl}")
@@ -114,7 +114,7 @@ async def vorladen():
 
     def stream(t):
         aufrufe.append(t.get("suche"))
-        time.sleep(0.2)
+        time.sleep(1.0)  # YouTube auflösen dauert
         return {"titel": t.get("suche"), "dauer": 100, "stream": "http://x/" + t.get("suche"), "url": ""}
     h._dc_stream_sync = stream
     gestartet = []
@@ -130,7 +130,7 @@ async def vorladen():
     p = {"bid": "b1", "gid": 1, "queue": [{"suche": "eins"}, {"suche": "zwei"}, {"suche": "drei"}], "cur": None, "gen": 0, "vol": 60, "loop": "aus"}
     await h._dc_play_next(p)
     check(gestartet == ["eins"], f"erster Titel läuft: {gestartet}")
-    await asyncio.sleep(0.4)  # Vorab-Holen von „zwei“ ist fertig
+    await asyncio.sleep(1.5)  # Vorab-Holen von „zwei“ ist fertig
     check(aufrufe == ["eins", "zwei"], f"nächster Titel schon vorab aufgelöst: {aufrufe}")
     h._dc_bot = lambda bid: {"id": "b1", "name": "DJ"}
     h._dc_find_player = lambda bid, gid=0: p
@@ -139,7 +139,7 @@ async def vorladen():
     t0 = time.time()
     r = await h.dc_control("b1", "skip")
     dauer = time.time() - t0
-    check(r.get("ok") and gestartet[-1] == "zwei" and dauer < 0.1, f"Nächster Titel sofort ({dauer:.3f} s): {r}")
+    check(r.get("ok") and gestartet[-1] == "zwei" and dauer < 0.5, f"Nächster Titel sofort ({dauer:.3f} s): {r}")
     check(aufrufe.count("zwei") == 1, f"„zwei“ nicht doppelt aufgelöst: {aufrufe}")
     check(vc.stops > stops, "alter Titel beim Überspringen sofort still")
     # Überspringen, während das Vorab-Holen noch läuft: darauf warten statt doppelt holen
