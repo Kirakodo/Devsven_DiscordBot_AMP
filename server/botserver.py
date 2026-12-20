@@ -2481,6 +2481,41 @@ async def _dc_pause_fehler(p: dict, vc) -> None:
                      f"Letzter Grund: {str(grund)[:300]} Mit ⏭️ oder /play geht es weiter.")
 
 
+DC_VORAB_MAX_S = 1200.0  # vorab geholte YouTube-Adressen gelten Stunden, sicherheitshalber nach 20 Min neu holen
+
+
+def _dc_vorladen(p: dict) -> None:
+    """Nächsten Titel schon auflösen, während der aktuelle läuft (Sven 20.12.: „Nächster Titel“ soll sofort gehen)."""
+    q = p.get("queue") or []
+    if not q:
+        return
+    t = q[0]
+    f = t.get("_vorab_f")
+    if f is not None and (not f.done() or time.time() - float(t.get("_vorab_t") or 0) < DC_VORAB_MAX_S - 60):
+        return
+    if time.time() - float(t.get("_vorab_fehl") or 0) < 300:
+        return
+    t["_vorab_t"] = time.time()
+    f = t["_vorab_f"] = asyncio.ensure_future(asyncio.to_thread(_dc_stream_sync, t))
+    f.add_done_callback(lambda x: x.cancelled() or x.exception())  # nie abgeholt (Titel entfernt): Fehler nicht als Warnung melden
+
+
+async def _dc_vorab_holen(t: dict):
+    """Vorab geholten Ton nehmen (läuft das Holen noch: darauf warten statt doppelt holen). None = selbst holen."""
+    f = t.pop("_vorab_f", None)
+    ts = float(t.pop("_vorab_t", 0) or 0)
+    if f is None:
+        return None
+    try:
+        info = await f
+    except Exception:  # noqa: BLE001
+        t["_vorab_fehl"] = time.time()
+        return None
+    if not isinstance(info, dict) or time.time() - ts > DC_VORAB_MAX_S or info.get("heim") or info.get("live"):
+        return None
+    return info
+
+
 async def _dc_play_next(p: dict, nachricht: bool = True) -> None:
     """Nächsten Titel der Warteschlange starten (oder denselben bei 'titel', hinten anstellen bei 'liste')."""
     r = _dc_run.get(p["bid"]) or {}
@@ -2513,7 +2548,7 @@ async def _dc_play_next(p: dict, nachricht: bool = True) -> None:
     while p["queue"]:
         t = p["queue"].pop(0)
         try:
-            info = await asyncio.to_thread(_dc_stream_sync, t)
+            info = await _dc_vorab_holen(t) or await asyncio.to_thread(_dc_stream_sync, t)
             t.update(titel=t.get("titel") if (t.get("spotify") or t.get("meta") or t.get("direkt")) else (info.get("titel") or t.get("titel")), dauer=info.get("dauer") or t.get("dauer"),
                      url=info.get("url") or t.get("url"), bild=t.get("bild") or info.get("bild") or "")
             t["_info"] = info
@@ -2535,6 +2570,7 @@ async def _dc_play_next(p: dict, nachricht: bool = True) -> None:
                 await _dc_pause_fehler(p, vc)
                 return
             continue
+        _dc_vorladen(p)
         if nachricht:
             await _dc_np_msg(p)
         event(f"Discord: {t.get('titel')} auf {(_dc_bot(p['bid']) or {}).get('name', 'Bot')}")
@@ -2869,6 +2905,7 @@ async def _dc_play_kern(query: str, bot: str = "", server: str = "", kanal: str 
     p["queue"].extend(tracks)
     _dc_schritt(b["id"], "holt den Ton (YouTube)")
     if busy:
+        _dc_vorladen(p)
         n = len(tracks)
         return {"ok": True, "meldung": f"{'%d Titel' % n if n > 1 else was} in die Warteschlange von „{b.get('name')}“ gestellt.", "titel": was, "warteschlange": len(p["queue"])}
     await _dc_play_next(p)
@@ -2944,6 +2981,9 @@ async def dc_control(bot: str, aktion: str, wert: float | None = None, gid: int 
         n = max(1, int(wert or 1))
         del p["queue"][:n - 1]
         p["_skip"] = True
+        if p.get("queue") and (vc.is_playing() or vc.is_paused()):  # alten Titel sofort still, nicht erst wenn der neue geladen ist
+            p["gen"] += 1
+            vc.stop()
         await _dc_play_next(p)
         return {"ok": True, "meldung": f"Übersprungen. Jetzt: {(p.get('cur') or {}).get('titel') or 'nichts mehr'}"}
     if a in ("stop", "stopp", "leeren", "clear"):
@@ -2977,6 +3017,7 @@ async def dc_control(bot: str, aktion: str, wert: float | None = None, gid: int 
     if a in ("zufall", "shuffle", "mischen"):
         import random as _rnd  # noqa: PLC0415
         _rnd.shuffle(p["queue"])
+        _dc_vorladen(p)
         return {"ok": True, "meldung": f"Warteschlange gemischt ({len(p['queue'])} Titel)."}
     if a in ("wiederholen", "repeat", "loop"):
         order = ["aus", "titel", "liste"]
@@ -3003,6 +3044,7 @@ async def dc_control(bot: str, aktion: str, wert: float | None = None, gid: int 
         if 0 <= i < len(p["queue"]):
             t = p["queue"].pop(i)
             p["queue"].insert(0, t)
+            _dc_vorladen(p)
             return {"ok": True, "meldung": f"„{t.get('titel') or t.get('suche')}“ kommt als Nächstes."}
         return {"fehler": "Diese Nummer gibt es in der Warteschlange nicht."}
     if a in ("listeleeren", "warteschlangeleeren"):
@@ -3026,6 +3068,7 @@ async def dc_control(bot: str, aktion: str, wert: float | None = None, gid: int 
         i = int(wert or 0) - 1
         if 0 <= i < len(p["queue"]):
             t = p["queue"].pop(i)
+            _dc_vorladen(p)
             return {"ok": True, "meldung": f"„{t.get('titel') or t.get('suche')}“ entfernt."}
         return {"fehler": "Diese Nummer gibt es in der Warteschlange nicht."}
     return {"fehler": f"Unbekannte Aktion „{aktion}“ (pause, weiter, skip, zurueck, stop, lauter, leiser, lautstaerke, zufall, wiederholen, entfernen, vorziehen, liste_leeren, spulen, verlassen)."}
@@ -3974,12 +4017,14 @@ async def dc_dsv_sync() -> dict:
     """Ein Abgleich mit devsven.de."""
     gone = list(_kv_get("discord_geloescht", []) or [])
     raus = _dca_sync_raus()
-    j = await _dc_dsv("sync", bots=[_dc_sync_bot(b) for b in _dc_bots()], geloescht=gone, erledigt=_dc_sync["erledigt"][-50:],
+    n_erl = len(_dc_sync["erledigt"])  # Befehle laufen nebenher: was während des Abgleichs fertig wird, geht beim nächsten mit
+    j = await _dc_dsv("sync", bots=[_dc_sync_bot(b) for b in _dc_bots()], geloescht=gone, erledigt=_dc_sync["erledigt"][:n_erl][-50:],
                       token_ok=_dc_sync["token_ok"], besitzer=_dc_owners(),
                       log=[dict(x, antwort="(privat – nur in Jarvis)") if x.get("voll") else x for x in (_kv_get("discord_log", []) or [])[-30:]],
                       pakete=await _dc_pakete_kurz(), rechte={k: list(v) for k, v in DC_RECHTE.items()},
                       **{k: v for k, v in raus.items() if not k.startswith("_")})
-    _dc_sync.update(t=time.time(), ok=True, fehler="", erledigt=[], token_ok=[])
+    del _dc_sync["erledigt"][:n_erl]
+    _dc_sync.update(t=time.time(), ok=True, fehler="", token_ok=[])
     if gone:
         _kv_set("discord_geloescht", [x for x in (_kv_get("discord_geloescht", []) or []) if x not in gone])
     _kv_set("discord_dsv_links", [x for x in (j.get("verknuepfungen") or []) if isinstance(x, dict)])
@@ -4043,13 +4088,11 @@ async def dc_dsv_sync() -> dict:
     for bid in neu_start:
         await dc_stop(bid)
         await dc_start(bid)
-    for c in j.get("befehle") or []:
-        if isinstance(c, dict):
-            _dc_sync["erledigt"].append({"id": c.get("id"), **(await _dc_befehl_kurz(c))})
-    try:
-        await _dc_auto_rollen()
-    except Exception as exc:  # noqa: BLE001
-        print(f"[Discord] Rollen: {exc!r}", flush=True)
+    befehle = [c for c in (j.get("befehle") or []) if isinstance(c, dict)]
+    if befehle:  # Sven 20.12.: „manchmal kommen Befehle nach 5 Min an“ -> Befehle blockieren den Abgleich nicht mehr
+        asyncio.ensure_future(_dc_befehle_kette(befehle))
+    if not _dc_rollen_lauf.get("an"):  # Rollen vergeben kann bei vielen Mitgliedern dauern: nebenher, nie doppelt
+        asyncio.ensure_future(_dc_auto_rollen_nebenher())
     for b in _dc_bots():
         if _dc_status(b["id"]) == "online":
             asyncio.create_task(_dc_bleiben(b["id"]))  # nicht warten: Sprachverbindung darf den Abgleich nicht aufhalten
@@ -4060,6 +4103,34 @@ async def dc_dsv_sync() -> dict:
 
 
 DC_BEFEHL_WARTEN = 8.0
+_dc_befehl_sperre: dict = {}
+_dc_rollen_lauf: dict = {"an": False}
+
+
+async def _dc_auto_rollen_nebenher() -> None:
+    _dc_rollen_lauf["an"] = True
+    try:
+        await _dc_auto_rollen()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Discord] Rollen: {exc!r}", flush=True)
+    finally:
+        _dc_rollen_lauf["an"] = False
+
+
+async def _dc_befehle_kette(befehle: list) -> None:
+    """Befehle von devsven.de der Reihe nach ausführen, neben dem Abgleich. Ergebnisse gehen gleich mit dem nächsten
+    (sofort angestoßenen) Abgleich zurück. Ein langsamer Befehl (Abspielen) hält die nächsten höchstens 8 s auf."""
+    sperre = _dc_befehl_sperre.get("l")
+    if sperre is None:
+        sperre = _dc_befehl_sperre["l"] = asyncio.Lock()
+    async with sperre:
+        for c in befehle:
+            try:
+                r = await _dc_befehl_kurz(c)
+            except Exception as exc:  # noqa: BLE001
+                r = {"ok": False, "meldung": str(exc)[:300]}
+            _dc_sync["erledigt"].append({"id": c.get("id"), **r})
+            dc_sync_anstossen()
 
 
 async def _dc_befehl_kurz(c: dict) -> dict:
@@ -4359,7 +4430,7 @@ async def _dc_sync_loop() -> None:
                 asyncio.get_running_loop().call_later(DC_SYNC_NACH_BEFEHL_S, ev.set)
         except Exception as exc:  # noqa: BLE001
             fehlt = isinstance(exc, DsvError) and "fehlt" in str(exc)
-            _dc_sync.update(ok=False, fehler=str(exc)[:200], naechst=time.time() + (300 if fehlt else DC_SYNC_FEHLER_S))
+            _dc_sync.update(ok=False, fehler=str(exc)[:200], naechst=time.time() + (60 if fehlt else DC_SYNC_FEHLER_S))
             if str(exc)[:120] != letzter_fehler:
                 letzter_fehler = str(exc)[:120]
                 print(f"[Discord] Abgleich mit devsven.de: {str(exc)[:200]}", flush=True)

@@ -716,6 +716,10 @@ async def main():
     nb = h._dc_bot("dsvbot1")
     check(nb and nb["id"] == "dsvbot1" and nb["rolle"] == "musik" and nb["token"] == T2, "Neuer Bot von devsven mit Token angelegt")
     check(TOKEN not in str(sent["sync"]) and "token" not in str(sent["sync"].get("bots")).lower().replace("token_", ""), "Jarvis schickt keine Tokens an devsven")
+    for _ in range(40):  # Befehle laufen seit 20.12. neben dem Abgleich (blockieren ihn nicht mehr)
+        if any(e.get("id") == 17 for e in h._dc_sync["erledigt"]):
+            break
+        await asyncio.sleep(0.05)
     check("dsvbot1" in h._dc_sync["token_ok"] and any(e.get("id") == 17 for e in h._dc_sync["erledigt"]), "Token-Bestätigung + Befehl erledigt fürs nächste Mal")
     check(h._dc_links().get("888", {}).get("gruppe") == "Admin" and len(h._kv_get("discord_dsv_gruppen")) == 2, "Verknüpfungen + devsven-Gruppen übernommen")
     r = await h.dc_dsv_sync()
