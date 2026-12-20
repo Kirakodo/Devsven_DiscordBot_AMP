@@ -1795,6 +1795,28 @@ def _dc_ton_probe(out: dict, netz: str | None = None) -> int:
         return 0
 
 
+def _dc_yt_weg_laden() -> None:
+    """Der zuletzt funktionierende YouTube-Weg (Client + Netz) gilt auch nach einem Neustart: sonst scheitert der erste
+    Titel erst am Standard-Client („Requested format is not available“) und sucht dann bis zu einer Minute neu."""
+    if _dc_yt.get("weg_geladen"):
+        return
+    _dc_yt["weg_geladen"] = True
+    try:
+        w = _kv_get("dc_yt_weg", None) or {}
+        if w.get("client") and not _dc_yt.get("client"):
+            _dc_yt.update(client=tuple(w["client"]), netz=w.get("netz"))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _dc_yt_weg_merken(cl, netz) -> None:
+    _dc_yt.update(client=tuple(cl) if cl else None, netz=netz, gut_t=time.time())
+    try:
+        _kv_set("dc_yt_weg", {"client": list(cl) if cl else None, "netz": netz})
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _dc_yt_ton_suchen(s: str, t: dict, ohne: tuple = ()) -> dict | None:
     """Client × Netz durchprobieren, bis YouTube dem Server echten Ton liefert. Erfolg wird gemerkt (zuerst probiert)."""
     ende = time.time() + DC_YT_SUCH_S
@@ -1822,7 +1844,7 @@ def _dc_yt_ton_suchen(s: str, t: dict, ohne: tuple = ()) -> dict | None:
             code = _dc_ton_probe(out, netz)
             print(f"[Discord] YouTube-Weg {'/'.join(cl) if cl else 'Standard'} über {netz or 'Standard-Netz'}: Ton {code or 'Netzfehler'}", flush=True)
             if 200 <= code < 300:
-                _dc_yt.update(client=tuple(cl) if cl else None, netz=netz, gut_t=time.time())
+                _dc_yt_weg_merken(cl, netz)
                 return {**out, "laden": True, "netz": netz, "client": list(cl) if cl else None}
     return None
 
@@ -1970,6 +1992,7 @@ def _dc_stream_sync(t: dict) -> dict:
     if not src and t.get("nur"):
         tries = [x for x in tries if x[0].lower() == t["nur"]]
     gruende, yt_quelle = [], ""
+    _dc_yt_weg_laden()
     for wo, s in tries:
         ist_yt = wo == "YouTube" or bool(_re.search(r"youtu\.?be", s, _re.I))
         yt_quelle = yt_quelle or (s if ist_yt else "")
@@ -2013,7 +2036,12 @@ def _dc_stream_sync(t: dict) -> dict:
                         break
                     raise
         except Exception as exc:  # noqa: BLE001
-            print(f"[Discord] yt-dlp {wo or 'Link'}: {str(exc)[:300]}", flush=True)
+            kurz = _re.sub(r"^(ERROR:\s*)+", "", str(exc)).strip()
+            if ist_yt and _dc_yt_gesperrt(exc):  # erwartet: anderer Weg folgt, nicht rot als Fehler melden
+                print(f"[Discord] YouTube-Weg {'/'.join(_dc_yt.get('client') or ()) or 'Standard'} geht für diesen Titel nicht "
+                      f"({kurz[:160]}). Suche anderen Weg …", flush=True)
+            else:
+                print(f"[Discord] yt-dlp {wo or 'Link'}: {kurz[:300]}", flush=True)
             g = _dc_grund(exc)
             if ist_yt and _dc_yt_gesperrt(exc):
                 _dc_yt_sperre(g)
@@ -3922,6 +3950,26 @@ def _dc_sync_bot(b: dict) -> dict:
     return v
 
 
+_dc_pakete_cache: dict = {}
+
+
+async def _dc_pakete_kurz() -> dict:
+    """Paket-Stand für den Abgleich, höchstens alle 5 Min. neu (sonst wartet jeder Abgleich auf einen freien Hilfs-Thread)."""
+    if _dc_pakete_cache.get("t", 0) > time.time() - 300 and _dc_pakete_cache.get("v"):
+        return _dc_pakete_cache["v"]
+    v = await asyncio.to_thread(_dc_pakete)
+    _dc_pakete_cache.update(t=time.time(), v=v)
+    return v
+
+
+def dc_sync_anstossen() -> None:
+    """Sofort abgleichen (z. B. weil devsven.de gerade einen Befehl gespeichert hat), nicht erst nach 10 s."""
+    _dc_sync["naechst"] = 0.0
+    ev = _dc_sync.get("wecker")
+    if ev is not None:
+        ev.set()
+
+
 async def dc_dsv_sync() -> dict:
     """Ein Abgleich mit devsven.de."""
     gone = list(_kv_get("discord_geloescht", []) or [])
@@ -3929,7 +3977,7 @@ async def dc_dsv_sync() -> dict:
     j = await _dc_dsv("sync", bots=[_dc_sync_bot(b) for b in _dc_bots()], geloescht=gone, erledigt=_dc_sync["erledigt"][-50:],
                       token_ok=_dc_sync["token_ok"], besitzer=_dc_owners(),
                       log=[dict(x, antwort="(privat – nur in Jarvis)") if x.get("voll") else x for x in (_kv_get("discord_log", []) or [])[-30:]],
-                      pakete=await asyncio.to_thread(_dc_pakete), rechte={k: list(v) for k, v in DC_RECHTE.items()},
+                      pakete=await _dc_pakete_kurz(), rechte={k: list(v) for k, v in DC_RECHTE.items()},
                       **{k: v for k, v in raus.items() if not k.startswith("_")})
     _dc_sync.update(t=time.time(), ok=True, fehler="", erledigt=[], token_ok=[])
     if gone:
@@ -4280,18 +4328,38 @@ async def _dc_verknuepfen(code: str, uid, name: str) -> str:
     return f"✅ Verknüpft mit devsven.de-Konto **{j.get('benutzer')}** (Gruppe {j.get('gruppe') or '–'})."
 
 
+DC_SYNC_TAKT_S = 10.0  # normaler Abgleich mit devsven.de
+DC_SYNC_FEHLER_S = 15.0  # nach Fehler wieder probieren (früher 60 s: dann zeigte devsven.de „antwortet nicht“ und sperrte die Knöpfe)
+
+
 async def _dc_sync_loop() -> None:
+    ev = _dc_sync["wecker"] = asyncio.Event()
+    letzter_fehler = ""
     while True:
-        await asyncio.sleep(10)
+        try:
+            await asyncio.wait_for(ev.wait(), timeout=DC_SYNC_TAKT_S)
+        except asyncio.TimeoutError:
+            pass
+        ev.clear()
         if time.time() < _dc_sync["naechst"] or not _dsv_sys() or _dc_extern():
             continue
+        t0 = time.time()
         try:
-            await dc_dsv_sync()
-        except DsvError as exc:
-            _dc_sync.update(ok=False, fehler=str(exc)[:200], naechst=time.time() + (300 if "fehlt" in str(exc) else 60))
+            r = await dc_dsv_sync()
+            if letzter_fehler:
+                print("[Discord] Abgleich mit devsven.de geht wieder.", flush=True)
+                letzter_fehler = ""
+            dauer = time.time() - t0
+            if dauer > 20:
+                print(f"[Discord] Abgleich mit devsven.de dauerte {dauer:.0f} s (devsven.de oder der Server ist gerade langsam).", flush=True)
+            if (r or {}).get("befehle"):  # Ergebnisse der Befehle gleich zurückmelden, nicht erst in 10 s
+                ev.set()
         except Exception as exc:  # noqa: BLE001
-            print(f"[Discord] Abgleich devsven: {exc!r}", flush=True)
-            _dc_sync.update(ok=False, fehler=str(exc)[:200], naechst=time.time() + 60)
+            fehlt = isinstance(exc, DsvError) and "fehlt" in str(exc)
+            _dc_sync.update(ok=False, fehler=str(exc)[:200], naechst=time.time() + (300 if fehlt else DC_SYNC_FEHLER_S))
+            if str(exc)[:120] != letzter_fehler:
+                letzter_fehler = str(exc)[:120]
+                print(f"[Discord] Abgleich mit devsven.de: {str(exc)[:200]}", flush=True)
 
 
 # ---------------- Starten / Stoppen ----------------
@@ -9228,7 +9296,7 @@ DCB_PORT = int(_env("DCB_PORT", "8790") or 8790)
 DCB_REPO = _env("DCB_REPO", "Kirakodo/Devsven_DiscordBot_AMP")
 DCB_BRANCH = _env("DCB_BRANCH", "main")
 DCB_AUTOUPDATE = _env("DCB_AUTOUPDATE", "1") not in ("0", "false", "False", "aus", "nein")
-_OFFEN = {"/health", "/favicon.ico"}
+_OFFEN = {"/health", "/favicon.ico", "/dsv/jetzt"}  # /dsv/jetzt prüft seinen eigenen Schlüssel (X-Kick-Key)
 # Was beim Umzug von Jarvis mitkommt (und beim Zurückholen wieder zurückgeht)
 UMZUG_SECRETS = ("discord_bots", "spotify_client_id", "spotify_refresh_token", "github_token", "systems", "ki")
 UMZUG_KV_PRE = ("discord_", "dca_", "dcx_")
@@ -9244,7 +9312,41 @@ async def _dc_dsv(aktion: str, **kw) -> dict:
         kw.setdefault("quelle", "botserver")
         kw.setdefault("version", bot_version())
         kw.setdefault("jarvis", {"online": bool(_jv.get("online")), "seit": int(_jv.get("t") or 0)})
+        d = _dcb_direkt()
+        if d:
+            kw.setdefault("direkt", d)
     return await _dc_dsv_jarvis(aktion, **kw)
+
+
+# Direkt-Weg (Sven 20.12.: „Die Sachen sollen am besten direkt an den Server gesendet werden bei Klick“):
+# devsven.de speichert einen Befehl und stößt den Bot-Server sofort an (POST /dsv/jetzt mit X-Kick-Key). Der holt
+# sich den Befehl dann gleich selbst beim Abgleich, statt bis zu 10 s zu warten. Der Anstoß trägt keine Daten: wer den
+# Schlüssel nicht kennt, kann nichts auslösen, und auch mit Schlüssel nur einen Abgleich.
+def _dcb_kick_key() -> str:
+    k = str(_kv_get("dcb_kick_key", "") or "")
+    if len(k) < 32:
+        k = _secrets.token_hex(24)
+        _kv_set("dcb_kick_key", k)
+    return k
+
+
+def _dcb_direkt() -> dict:
+    basis = _server_ref.get("basis") or ""
+    return {"url": basis.rstrip("/") + "/dsv/jetzt", "key": _dcb_kick_key()} if basis else {}
+
+
+_dcb_kick_t: dict = {"t": 0.0}
+
+
+@app.post("/dsv/jetzt")
+async def dcb_dsv_jetzt(request: Request):
+    k = request.headers.get("x-kick-key", "")
+    if not k or not hmac.compare_digest(k.encode(), _dcb_kick_key().encode()):
+        return JSONResponse({"fehler": "Schlüssel fehlt oder falsch."}, status_code=401)
+    if time.time() - _dcb_kick_t["t"] >= 0.5:  # Doppelklicks zusammenfassen
+        _dcb_kick_t["t"] = time.time()
+        dc_sync_anstossen()
+    return {"ok": True}
 _fails: dict[str, list] = {}
 
 
@@ -9757,6 +9859,7 @@ def main() -> None:
     async def _bereit():
         while not srv.started:
             await asyncio.sleep(0.2)
+        _server_ref["basis"] = f"{proto}://{_adressen()[0]}:{DCB_PORT}"
         print(f"Discord-Bot-Server bereit: {', '.join(f'{proto}://{a}:{DCB_PORT}' for a in _adressen())}", flush=True)
         print(KONSOLE_HILFE, flush=True)
 

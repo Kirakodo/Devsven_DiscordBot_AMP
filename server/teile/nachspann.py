@@ -5,7 +5,7 @@ DCB_PORT = int(_env("DCB_PORT", "8790") or 8790)
 DCB_REPO = _env("DCB_REPO", "Kirakodo/Devsven_DiscordBot_AMP")
 DCB_BRANCH = _env("DCB_BRANCH", "main")
 DCB_AUTOUPDATE = _env("DCB_AUTOUPDATE", "1") not in ("0", "false", "False", "aus", "nein")
-_OFFEN = {"/health", "/favicon.ico"}
+_OFFEN = {"/health", "/favicon.ico", "/dsv/jetzt"}  # /dsv/jetzt prüft seinen eigenen Schlüssel (X-Kick-Key)
 # Was beim Umzug von Jarvis mitkommt (und beim Zurückholen wieder zurückgeht)
 UMZUG_SECRETS = ("discord_bots", "spotify_client_id", "spotify_refresh_token", "github_token", "systems", "ki")
 UMZUG_KV_PRE = ("discord_", "dca_", "dcx_")
@@ -21,7 +21,41 @@ async def _dc_dsv(aktion: str, **kw) -> dict:
         kw.setdefault("quelle", "botserver")
         kw.setdefault("version", bot_version())
         kw.setdefault("jarvis", {"online": bool(_jv.get("online")), "seit": int(_jv.get("t") or 0)})
+        d = _dcb_direkt()
+        if d:
+            kw.setdefault("direkt", d)
     return await _dc_dsv_jarvis(aktion, **kw)
+
+
+# Direkt-Weg (Sven 20.12.: „Die Sachen sollen am besten direkt an den Server gesendet werden bei Klick“):
+# devsven.de speichert einen Befehl und stößt den Bot-Server sofort an (POST /dsv/jetzt mit X-Kick-Key). Der holt
+# sich den Befehl dann gleich selbst beim Abgleich, statt bis zu 10 s zu warten. Der Anstoß trägt keine Daten: wer den
+# Schlüssel nicht kennt, kann nichts auslösen, und auch mit Schlüssel nur einen Abgleich.
+def _dcb_kick_key() -> str:
+    k = str(_kv_get("dcb_kick_key", "") or "")
+    if len(k) < 32:
+        k = _secrets.token_hex(24)
+        _kv_set("dcb_kick_key", k)
+    return k
+
+
+def _dcb_direkt() -> dict:
+    basis = _server_ref.get("basis") or ""
+    return {"url": basis.rstrip("/") + "/dsv/jetzt", "key": _dcb_kick_key()} if basis else {}
+
+
+_dcb_kick_t: dict = {"t": 0.0}
+
+
+@app.post("/dsv/jetzt")
+async def dcb_dsv_jetzt(request: Request):
+    k = request.headers.get("x-kick-key", "")
+    if not k or not hmac.compare_digest(k.encode(), _dcb_kick_key().encode()):
+        return JSONResponse({"fehler": "Schlüssel fehlt oder falsch."}, status_code=401)
+    if time.time() - _dcb_kick_t["t"] >= 0.5:  # Doppelklicks zusammenfassen
+        _dcb_kick_t["t"] = time.time()
+        dc_sync_anstossen()
+    return {"ok": True}
 _fails: dict[str, list] = {}
 
 
@@ -534,6 +568,7 @@ def main() -> None:
     async def _bereit():
         while not srv.started:
             await asyncio.sleep(0.2)
+        _server_ref["basis"] = f"{proto}://{_adressen()[0]}:{DCB_PORT}"
         print(f"Discord-Bot-Server bereit: {', '.join(f'{proto}://{a}:{DCB_PORT}' for a in _adressen())}", flush=True)
         print(KONSOLE_HILFE, flush=True)
 
