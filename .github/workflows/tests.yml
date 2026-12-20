@@ -32,6 +32,8 @@ jobs:
         run: python tests/discord_test.py
       - name: "Discord-Musik: Ton-Wächter wie in Jarvis"
         run: python tests/discord_ton_test.py
+      - name: "Discord-Musik: YouTube-Suche ohne 403-Schleife"
+        run: python tests/youtube_suche_test.py
       - name: Discord-Automatik wie in Jarvis
         run: python tests/discord_auto_test.py
       - name: Discord eigene Automatisierungen wie in Jarvis
