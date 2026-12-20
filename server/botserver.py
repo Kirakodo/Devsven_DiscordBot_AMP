@@ -1086,6 +1086,7 @@ def _dc_js_runtimes() -> dict:
         print(f"[Discord] JS-Laufzeit für YouTube: {exc!r}", flush=True)
     _dc_js["rt"] = rt
     _dc_pot_starten()
+    threading.Thread(target=_dc_ytdlp_frisch, daemon=True, name="dc-ytdlp-frisch").start()
     return rt
 
 
@@ -1223,12 +1224,61 @@ class _DcNichtAbspielbar(RuntimeError):
         self.grund = grund
 
 
+class _DcYtLog:
+    """yt-dlp schreibt Fehler sonst selbst rot in die Konsole (jeder Versuch eine Zeile). Wir melden selbst, kurz."""
+
+    def debug(self, msg) -> None:
+        pass
+
+    info = warning = error = debug
+
+
+DC_YTDLP_TAG_S = 86400.0  # yt-dlp einmal am Tag aktualisieren (YouTube ändert ständig etwas, yt-dlp zieht schnell nach)
+DC_YTDLP_SPERRE_S = 6 * 3600.0  # bei 403 früher nachsehen, ob es schon eine neue Version gibt
+_dc_ytdlp_lauf = threading.Lock()
+
+
+def _dc_ytdlp_frisch(grund: str = "Tag") -> bool:
+    """yt-dlp (+ PO-Token-Plugin, yt-dlp-ejs) aktualisieren und ohne Neustart neu laden. True = neue Version aktiv."""
+    if not _dc_ytdlp_lauf.acquire(blocking=False):
+        return False
+    try:
+        frist = DC_YTDLP_SPERRE_S if grund != "Tag" else DC_YTDLP_TAG_S
+        if time.time() - float(_kv_get("dc_ytdlp_t", 0) or 0) < frist:
+            return False
+        _kv_set("dc_ytdlp_t", time.time())
+        try:
+            alt = _fx_ytdlp().version.__version__
+        except Exception:  # noqa: BLE001
+            alt = ""
+        pakete = ["yt-dlp", "yt-dlp-ejs"] + ([DC_POT_PAKET] if os.environ.get("JARVIS_DC_POT", "1") != "0" else [])
+        err = _pip_install(*pakete, upgrade=True, timeout=180)
+        if err:
+            print(f"[Discord] yt-dlp aktualisieren: {err[:200]}", flush=True)
+            return False
+        for m in [m for m in list(_sys.modules) if m == "yt_dlp" or m.startswith(("yt_dlp.", "yt_dlp_plugins"))]:
+            _sys.modules.pop(m, None)  # beim nächsten Aufruf frisch laden (neue Version ohne Neustart)
+        try:
+            neu = _fx_ytdlp().version.__version__
+        except Exception:  # noqa: BLE001
+            neu = ""
+        if neu and neu != alt:
+            print(f"[Discord] yt-dlp aktualisiert: {alt or '?'} -> {neu} ({grund})", flush=True)
+            _dc_yt["suche_sperre_t"] = 0.0  # neue Version: Suche wieder direkt probieren
+        return bool(neu and neu != alt)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Discord] yt-dlp aktualisieren: {exc!r}", flush=True)
+        return False
+    finally:
+        _dc_ytdlp_lauf.release()
+
+
 def _dc_ytdlp_info(src: str, flat: bool = False, fehler_ueberspringen: bool = False, clients: list | None = None,
                    netz: str | None = None) -> dict:
     yt = _fx_ytdlp()
     # Direkte Ton-Dateien bevorzugen: manche YouTube-Clients (web_embedded, tv) geben sonst nur HLS-Listen (m3u8) heraus
     opts = {"format": "bestaudio[protocol^=http][protocol!*=m3u8]/bestaudio/best", "quiet": True, "no_warnings": True,
-            "noprogress": True, "socket_timeout": 20,
+            "noprogress": True, "socket_timeout": 20, "logger": _DcYtLog(),
             "noplaylist": not flat, "default_search": "ytsearch", "ignoreerrors": fehler_ueberspringen}
     if netz:  # „0.0.0.0“ = über IPv4, „::“ = über IPv6 (YouTube bindet die Ton-Adresse an die IP, die sie abgefragt hat)
         opts["source_address"] = netz
@@ -1540,6 +1590,118 @@ def _dc_invidious(s: str, t: dict) -> dict | None:
     return None
 
 
+# ---- YouTube-Suche (Sven 20.12.: Suche warf 1 Min. lang „HTTP Error 403“ auf „API page“) ----
+# Die Suche läuft bei yt-dlp über die YouTube-API (youtubei/v1/search). Die sperrt YouTube für Server-IPs gern eigens,
+# Videos selbst gehen oft trotzdem. Ein anderer Player-Client hilft bei der Suche nicht (die Suche ist immer „web“),
+# darum früher 8 sinnlose Versuche à 6 s. Jetzt: erst die Video-ID finden (API, sonst normale Ergebnis-Seite wie im
+# Browser, sonst Invidious), dann nur noch das Video selbst über die gewohnten Wege holen. Gesperrte Suche wird
+# 30 Min. gemerkt (gleich die Webseite) und yt-dlp sieht nach, ob es schon eine neue Version gibt.
+DC_YT_SUCHE_SPERRE_S = 1800.0
+_DC_YT_WEB_HEADER = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                                   "Chrome/131.0.0.0 Safari/537.36",
+                     "Accept-Language": "de-DE,de;q=0.9,en;q=0.8", "Cookie": "SOCS=CAI; CONSENT=YES+cb"}
+
+
+def _dc_dauer_text(x: str) -> int:
+    try:
+        teile = [int(v) for v in str(x or "").strip().split(":")]
+    except ValueError:
+        return 0
+    n = 0
+    for v in teile:
+        n = n * 60 + v
+    return n
+
+
+def _dc_yt_seite_suchen(q: str, netz: str | None = None) -> dict | None:
+    """Normale Ergebnis-Seite (www.youtube.com/results) lesen, wie ein Browser: anderer Weg als die Such-API."""
+    tr = httpx.HTTPTransport(local_address=netz) if netz else None
+    with httpx.Client(transport=tr, timeout=10.0, follow_redirects=True, headers=_DC_YT_WEB_HEADER) as c:
+        r = c.get("https://www.youtube.com/results", params={"search_query": q, "sp": "EgIQAQ=="})  # sp = nur Videos
+    if r.status_code >= 400:
+        raise RuntimeError(f"Ergebnis-Seite HTTP {r.status_code}")
+    m = _re.search(r"(?:var ytInitialData|window\[\"ytInitialData\"\])\s*=\s*(\{.+?\});\s*</script>", r.text, _re.S)
+    if not m:
+        raise RuntimeError("Ergebnis-Seite ohne Treffer-Daten (Einwilligung/Bot-Seite?)")
+    daten = _json.loads(m.group(1))
+    stapel = [daten]
+    while stapel:
+        x = stapel.pop(0)
+        if isinstance(x, dict):
+            vr = x.get("videoRenderer")
+            if isinstance(vr, dict) and vr.get("videoId"):
+                titel = "".join(str(t.get("text") or "") for t in ((vr.get("title") or {}).get("runs") or []) if isinstance(t, dict))
+                kanal = "".join(str(t.get("text") or "") for t in ((vr.get("ownerText") or {}).get("runs") or []) if isinstance(t, dict))
+                return {"id": vr["videoId"], "titel": titel, "kanal": kanal,
+                        "dauer": _dc_dauer_text((vr.get("lengthText") or {}).get("simpleText") or "")}
+            stapel.extend(x.values())
+        elif isinstance(x, list):
+            stapel.extend(x)
+    return None
+
+
+def _dc_yt_inv_suchen(q: str) -> dict | None:
+    for inst in _dc_inv_instanzen()[:4]:
+        try:
+            with httpx.Client(timeout=5.0, follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as c:
+                r = c.get(inst + "/api/v1/search", params={"q": q, "type": "video"})
+            items = [x for x in (r.json() if r.status_code < 400 else []) or [] if isinstance(x, dict) and x.get("videoId")]
+            if items:
+                return {"id": items[0]["videoId"], "titel": items[0].get("title") or "", "dauer": int(items[0].get("lengthSeconds") or 0)}
+        except Exception as exc:  # noqa: BLE001
+            print(f"[Discord] Suche über Spiegel {inst}: {str(exc)[:120]}", flush=True)
+    return None
+
+
+def _dc_yt_suchfehler(exc) -> bool:
+    """Fehler der Such-API selbst („query … page 1: Unable to download API page“), nicht des Videos."""
+    lo = str(exc or "").lower()
+    return "api page" in lo and "query" in lo
+
+
+def _dc_yt_suche_gesperrt() -> bool:
+    return time.time() - float(_dc_yt.get("suche_sperre_t") or 0) < DC_YT_SUCHE_SPERRE_S
+
+
+def _dc_yt_suche_sperren() -> None:
+    if not _dc_yt_suche_gesperrt():
+        print("[Discord] YouTube-Such-API sperrt diesen Server (HTTP 403). Suche 30 Min. über die Ergebnis-Seite, "
+              "Videos weiter direkt.", flush=True)
+    _dc_yt["suche_sperre_t"] = time.time()
+    threading.Thread(target=_dc_ytdlp_frisch, args=("Suche 403",), daemon=True, name="dc-ytdlp-frisch").start()
+
+
+def _dc_yt_finden(q: str) -> dict | None:
+    """YouTube-Treffer ohne Such-API: Ergebnis-Seite (IPv4/IPv6), sonst Invidious. {id, titel, dauer, wie}."""
+    q = (q or "").strip()
+    if not q:
+        return None
+    gruende = []
+    for netz in [_dc_yt.get("netz")] + [n for n in DC_YT_NETZE if n != _dc_yt.get("netz")]:
+        try:
+            tr = _dc_yt_seite_suchen(q, netz)
+            return {**tr, "wie": "Ergebnis-Seite"} if tr else None
+        except Exception as exc:  # noqa: BLE001
+            gruende.append(f"Seite ({netz or 'Standard'}): {str(exc)[:120]}")
+            if "local_address" in str(exc) or "Cannot assign" in str(exc) or "Address family" in str(exc):
+                continue
+            break
+    tr = _dc_yt_inv_suchen(q)
+    if tr:
+        return {**tr, "wie": "Spiegel"}
+    print(f"[Discord] YouTube-Suche ging auf keinem Weg: {' | '.join(gruende)[:300]}", flush=True)
+    raise RuntimeError("YouTube-Suche ist für diesen Server gesperrt (Such-API und Ergebnis-Seite).")
+
+
+def _dc_yt_suche_ersatz(t: dict) -> str:
+    """Such-API gesperrt: Treffer anders finden, Video-Adresse zurück ("" = nichts gefunden). Wirft bei ganz gesperrt."""
+    tr = _dc_yt_finden(t.get("suche") or t.get("titel") or "")
+    if not tr:
+        return ""
+    print(f"[Discord] YouTube-Treffer über {tr['wie']}: {tr.get('titel') or tr['id']}", flush=True)
+    return f"https://www.youtube.com/watch?v={tr['id']}"
+
+
 # Heimweg: Home Assistant zuhause holt den Ton über die Heim-IP (die YouTube nicht sperrt) und reicht ihn über Jarvis
 # weiter. Jarvis setzt _dc_heim_fn auf die HA-Brücke, der Bot-Server auf die Brücke zu Jarvis. Fällt HA aus, geht es
 # ohne weiter (Spiegel, SoundCloud).
@@ -1607,6 +1769,8 @@ def _dc_yt_ton_suchen(s: str, t: dict, ohne: tuple = ()) -> dict | None:
             except Exception as exc:  # noqa: BLE001
                 if "source_address" in str(exc) or "Cannot assign" in str(exc) or "Address family" in str(exc):
                     break  # dieses Netz gibt es auf dem Server nicht
+                if "api page" in str(exc).lower() and "query" in str(exc).lower():
+                    return None  # Such-API gesperrt: anderer Player-Client ändert daran nichts
                 continue
             if not out:
                 continue
@@ -1766,26 +1930,45 @@ def _dc_stream_sync(t: dict) -> dict:
     for wo, s in tries:
         ist_yt = wo == "YouTube" or bool(_re.search(r"youtu\.?be", s, _re.I))
         yt_quelle = yt_quelle or (s if ist_yt else "")
+        g = ""
+        if s.startswith("ytsearch") and _dc_yt_suche_gesperrt():  # Such-API gesperrt: gar nicht erst fragen
+            try:
+                s = _dc_yt_suche_ersatz(t) or s
+            except Exception as exc:  # noqa: BLE001
+                gruende.append(f"{wo}: {str(exc)[:200]}")
+                continue
         try:
-            # SoundCloud: viele Treffer sind DRM-geschützt (Go+) -> bis zu 5 Treffer, gesperrte überspringen
-            cl = _dc_yt.get("client") if ist_yt else None
-            info = _dc_ytdlp_info(s, fehler_ueberspringen=s.startswith("scsearch"), clients=list(cl) if cl else None,
-                                  netz=_dc_yt.get("netz") if ist_yt else None)
-            if s.startswith("scsearch") and "entries" in info and not any(info["entries"] or []):
-                raise RuntimeError("keine frei abspielbare Version (Treffer sind DRM-geschützt oder fehlen)")
-            out = _dc_info_aus(info, s, t)
-            if out and ist_yt:  # Adresse allein heißt nichts: liefert YouTube diesem Server auch den Ton?
-                seite = out.get("url") or s
-                out = _dc_yt_pruefen(out, seite, t, client=cl) or _dc_invidious(seite, t)
-                if out:
-                    if not out.get("ueber"):
-                        _dc_yt["gut_t"] = time.time()
-                    return out
-                g = "YouTube findet den Titel, liefert diesem Server aber keinen Ton (alle Clients/Netze probiert)."
-            elif out:
-                return out
-            else:
-                g = "nichts gefunden" if not info else "keine Stream-Adresse"
+            for _runde in range(2):  # 2. Runde nur, wenn die Such-API sperrt und der Treffer anders gefunden wurde
+                try:
+                    # SoundCloud: viele Treffer sind DRM-geschützt (Go+) -> bis zu 5 Treffer, gesperrte überspringen
+                    cl = _dc_yt.get("client") if ist_yt else None
+                    info = _dc_ytdlp_info(s, fehler_ueberspringen=s.startswith("scsearch"), clients=list(cl) if cl else None,
+                                          netz=_dc_yt.get("netz") if ist_yt else None)
+                    if s.startswith("scsearch") and "entries" in info and not any(info["entries"] or []):
+                        raise RuntimeError("keine frei abspielbare Version (Treffer sind DRM-geschützt oder fehlen)")
+                    out = _dc_info_aus(info, s, t)
+                    if out and ist_yt:  # Adresse allein heißt nichts: liefert YouTube diesem Server auch den Ton?
+                        seite = out.get("url") or s
+                        out = _dc_yt_pruefen(out, seite, t, client=cl) or _dc_invidious(seite, t)
+                        if out:
+                            if not out.get("ueber"):
+                                _dc_yt["gut_t"] = time.time()
+                            return out
+                        g = "YouTube findet den Titel, liefert diesem Server aber keinen Ton (alle Clients/Netze probiert)."
+                    elif out:
+                        return out
+                    else:
+                        g = "nichts gefunden" if not info else "keine Stream-Adresse"
+                except Exception as exc:  # noqa: BLE001
+                    if _runde == 0 and s.startswith("ytsearch") and _dc_yt_suchfehler(exc):
+                        _dc_yt_suche_sperren()  # Such-API gesperrt: anderer Player-Client hilft hier nicht
+                        neu = _dc_yt_suche_ersatz(t)
+                        if neu:
+                            s = neu
+                            continue
+                        g = "nichts gefunden"
+                        break
+                    raise
         except Exception as exc:  # noqa: BLE001
             print(f"[Discord] yt-dlp {wo or 'Link'}: {str(exc)[:300]}", flush=True)
             g = _dc_grund(exc)
