@@ -1027,6 +1027,56 @@ async def _dca_sync_rein(j: dict, raus: dict) -> None:  # noqa: F811 - + Cronjob
             asyncio.create_task(dcc_ausfuehren(job, "hand"))
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Minecraft-Chat (22.12.2026): Schreibt jemand in den Kanal, den devsven.de beim Abgleich als mc_chat_kanal nennt, geht die
+# Nachricht sofort an devsven.de (Aktion mc_chat) und von dort ins Spiel. Vom Spiel nach Discord schickt das Plugin selbst.
+# ---------------------------------------------------------------------------------------------------------------------
+_mcc: dict = {"kanal": "", "gesehen": [], "schlange": None}
+_mcc_prev_msg = _DCA_EV["message"]
+_mcc_prev_rein = _dca_sync_rein
+
+
+async def _dca_sync_rein(j: dict, raus: dict) -> None:  # noqa: F811 - + Kanal für den Minecraft-Chat
+    await _mcc_prev_rein(j, raus)
+    if "mc_chat_kanal" in j:
+        _mcc["kanal"] = "".join(c for c in str(j.get("mc_chat_kanal") or "") if c.isdigit())
+
+
+async def _mcc_senden() -> None:
+    """Der Reihe nach, damit die Nachrichten im Spiel in der richtigen Reihenfolge stehen."""
+    q = _mcc["schlange"]
+    while not q.empty():
+        d = q.get_nowait()
+        try:
+            await _dc_dsv("mc_chat", **d)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[Discord] Minecraft-Chat: {exc!r}", flush=True)
+
+
+async def _mcc_ev_message(b, cl, msg):
+    try:
+        a = msg.author
+        if (_mcc["kanal"] and getattr(msg, "guild", None) and str(msg.channel.id) == _mcc["kanal"]
+                and not getattr(msg, "webhook_id", None) and not a.bot and msg.id not in _mcc["gesehen"]):
+            text = " ".join(str(msg.clean_content or "").split())
+            if msg.attachments:
+                text = (text + " [Anhang]").strip()
+            if text:  # leer = Bot darf den Text nicht lesen; dann darf es ein anderer Bot versuchen
+                _mcc["gesehen"] = (_mcc["gesehen"] + [msg.id])[-200:]
+                if _mcc["schlange"] is None:
+                    _mcc["schlange"] = asyncio.Queue(maxsize=50)
+                    _mcc["lauf"] = None
+                if not _mcc["schlange"].full():
+                    _mcc["schlange"].put_nowait({"kanal": _mcc["kanal"], "discord_id": str(a.id), "name": str(a.display_name)[:32], "text": text[:256]})
+                if _mcc["lauf"] is None or _mcc["lauf"].done():
+                    _mcc["lauf"] = asyncio.create_task(_mcc_senden())
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Discord] Minecraft-Chat: {exc!r}", flush=True)
+    return await _mcc_prev_msg(b, cl, msg)
+
+
+_DCA_EV["message"] = _mcc_ev_message
+
 
 # ---------------- Minecraft-Ränge ↔ Discord-Rollen (/Interface/Minecraft → Berechtigungen) ----------------
 # devsven.de ordnet jedem Minecraft-Rang vorhandene Discord-Rollen zu (hier wird nie eine Rolle angelegt).
