@@ -6433,19 +6433,21 @@ async def dca_ticket_web(b, w: dict) -> dict | None:
          "kat": kat, "offen": True, "t": time.time(), "quelle": "devsven", "web_id": wid}
     _dca_ticket_save(t)
     anfrage = kat == "Kunden-Anfrage"   # Frage aus dem Kunden-Bereich von devsven.de (kein Fehler)
-    art = "🎫 Kunden-Anfrage" if anfrage else "🌐 Fehlermeldung"
+    spiel = kat == "Minecraft-Ticket"   # /ticket im Spiel (Plugin Devsven_System)
+    art = "🎫 Minecraft-Ticket" if spiel else "🎫 Kunden-Anfrage" if anfrage else "🌐 Fehlermeldung"
     em = discord.Embed(title=f"{art} #{nr}: {str(w.get('betreff') or kat)[:200]}", description=str(w.get("text") or "")[:3900],
-                       color=0x3FB6FF if anfrage else 0xFAA61A)
+                       color=0x3FB6FF if anfrage or spiel else 0xFAA61A)
     for k, n in (("app", "App"), ("seite", "Seite"), ("version", "Version"), ("name", "Von")):
         if w.get(k):
             em.add_field(name=n, value=str(w[k])[:200])
     v = discord.ui.View(timeout=None)
     v.add_item(discord.ui.Button(custom_id=f"dca:tk:zu:{nr}", label="Ticket schließen", emoji="🔒", style=discord.ButtonStyle.danger))
     await ch.send(content=(team.mention if team else None), embed=em, view=v)
-    await ch.send("💬 Alles, was ihr hier schreibt, geht als Antwort an die Person auf devsven.de zurück (`/antwort` geht auch ohne Message Content Intent).")
+    ziel = "an den Spieler ins Spiel" if spiel else "an die Person auf devsven.de zurück"
+    await ch.send(f"💬 Alles, was ihr hier schreibt, geht als Antwort {ziel} (`/antwort` geht auch ohne Message Content Intent).")
     hin = _dca_ch(g, c["web_kanal"])
     if hin:
-        await hin.send(f"{art.split(' ', 1)[0]} Neue {art.split(' ', 1)[1]} von devsven.de: {ch.mention}")
+        await hin.send(f"{art.split(' ', 1)[0]} {'Neues' if spiel else 'Neue'} {art.split(' ', 1)[1]} {'aus dem Spiel' if spiel else 'von devsven.de'}: {ch.mention}")
     _dca_log(b, g, "tickets", f"Web-Ticket #{nr} von devsven.de: {ch.mention}", t["name"])
     return t
 

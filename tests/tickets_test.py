@@ -227,6 +227,14 @@ async def main():
     await h._dca_sync_rein({"ticket_befehle": [{"id": "c7", "nr": 1, "was": "oeffnen", "von": "Sven"}]}, {})
     t = next(x for x in h._dca_tickets() if x["nr"] == 1)
     check(t["offen"] and t["ch"] != str(ch.id) and g.get_channel(int(t["ch"])) is not None, "Wieder geöffnet in neuem Kanal")
+
+    # ---------- Tickets von devsven.de: Titel je Art ----------
+    for kat, titel in (("Minecraft-Ticket", "🎫 Minecraft-Ticket #"), ("Kunden-Anfrage", "🎫 Kunden-Anfrage #"), ("Website-Fehler", "🌐 Fehlermeldung #")):
+        w = await h.dca_ticket_web(h._dc_bot("b1"), {"web_id": "x-" + kat, "kategorie": kat, "name": "Lena_MC", "betreff": "Test", "text": "Hallo"})
+        k = g.get_channel(int(w["ch"]))
+        em = next(m.embeds[0] for m in k.msgs if m.embeds)
+        check(em.title.startswith(titel) and w["kat"] == kat, f"Titel: {em.title}")
+        check(any(("ins Spiel" in m.content) == (kat == "Minecraft-Ticket") for m in k.msgs if "Antwort" in (m.content or "")), "Hinweis, wohin die Antwort geht")
     await asyncio.sleep(0)
 
 
