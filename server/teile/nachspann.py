@@ -1028,5 +1028,79 @@ async def _dca_sync_rein(j: dict, raus: dict) -> None:  # noqa: F811 - + Cronjob
 
 
 
+# ---------------- Minecraft-Ränge: Discord-Rollen verknüpfter Konten an devsven.de melden (/Interface/Minecraft → Berechtigungen) ----------------
+# devsven.de ordnet Discord-Rollen (auch „Server Booster“, die keine devsven-Gruppe hat) einem Minecraft-Rang zu.
+DCM_TAKT_S = 30.0  # Rollen neu lesen
+DCM_VOLL_S = 300.0  # auch ohne Änderung wieder schicken
+_dcm: dict = {"t": 0.0, "mitglieder": {}, "rollen": [], "hash": "", "gesendet": 0.0}
+
+
+async def dcm_rollen_lesen() -> None:
+    """Rollen aller verknüpften Konten über alle laufenden Bots. Nicht lesbare Konten bleiben, wie sie waren."""
+    mitglieder, rollen, unklar, gesehen = {}, {}, set(), set()
+    for b in _dc_bots():
+        cl = (_dc_run.get(b["id"]) or {}).get("client")
+        if not cl or _dc_status(b["id"]) != "online":
+            continue
+        for g in cl.guilds:
+            if g.id in gesehen:
+                continue
+            gesehen.add(g.id)
+            for r in g.roles:
+                booster = bool(getattr(r, "is_premium_subscriber", lambda: False)())
+                if not r.is_default() and (not r.managed or booster):
+                    rollen[str(r.id)] = {"id": str(r.id), "name": r.name[:100], "server": g.name[:100]}
+            for did in _dc_links():
+                if not did.isdigit():
+                    continue
+                m = g.get_member(int(did))
+                if m is None:
+                    try:
+                        m = await g.fetch_member(int(did))
+                    except Exception as exc:  # noqa: BLE001
+                        if getattr(exc, "status", 0) != 404:  # 404 = nicht auf dem Server
+                            unklar.add(did)
+                            continue
+                l = mitglieder.setdefault(did, [])
+                if m is not None:
+                    l += [str(r.id) for r in m.roles if not r.is_default()]
+    if not gesehen:
+        return
+    for did in unklar:
+        if did in _dcm["mitglieder"]:
+            mitglieder[did] = _dcm["mitglieder"][did]
+        else:
+            mitglieder.pop(did, None)
+    _dcm.update(mitglieder={k: sorted(set(v)) for k, v in mitglieder.items()}, rollen=sorted(rollen.values(), key=lambda x: (x["server"], x["name"])), bereit=True)
+
+
+_dcm_prev_raus = _dca_sync_raus
+
+
+def _dca_sync_raus() -> dict:  # noqa: F811 - + Discord-Rollen für Minecraft-Ränge
+    out = _dcm_prev_raus()
+    if _dcm.get("bereit"):
+        h = hashlib.md5(_json.dumps([_dcm["mitglieder"], _dcm["rollen"]], sort_keys=True).encode("utf-8")).hexdigest()
+        if h != _dcm["hash"] or time.time() - _dcm["gesendet"] > DCM_VOLL_S:
+            out["mc_rollen"] = {"mitglieder": _dcm["mitglieder"], "rollen": _dcm["rollen"]}
+            out["_dcm_hash"] = h
+    return out
+
+
+_dcm_prev_rein = _dca_sync_rein
+
+
+async def _dca_sync_rein(j: dict, raus: dict) -> None:  # noqa: F811 - + Discord-Rollen für Minecraft-Ränge
+    await _dcm_prev_rein(j, raus)
+    if "_dcm_hash" in raus:
+        _dcm.update(hash=raus["_dcm_hash"], gesendet=time.time())
+    if time.time() - _dcm["t"] >= DCM_TAKT_S:
+        _dcm["t"] = time.time()
+        try:
+            await dcm_rollen_lesen()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[Discord] Rollen für Minecraft: {exc!r}", flush=True)
+
+
 if __name__ == "__main__":
     main()
