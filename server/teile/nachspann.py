@@ -1028,5 +1028,249 @@ async def _dca_sync_rein(j: dict, raus: dict) -> None:  # noqa: F811 - + Cronjob
 
 
 
+# ---------------- Minecraft-Ränge ↔ Discord-Rollen (/Interface/Minecraft → Berechtigungen) ----------------
+# devsven.de ordnet jedem Minecraft-Rang vorhandene Discord-Rollen zu (hier wird nie eine Rolle angelegt).
+# Hin: Rollen aller verbundenen Konten melden (mc_rollen). Zurück: wen beobachten (mc_konten) und wer eine Rolle
+# bekommt oder verliert (mc_soll {discord_id: {geben: [Rollen, erste mögliche zählt], nehmen: [Rollen]}}).
+# Verbunden wird im Spiel mit /verbinden, dann hier mit /minecraft <Code>. Ein devsven.de-Konto ist nicht nötig.
+DCM_TAKT_S = 30.0  # Rollen neu lesen
+DCM_VOLL_S = 300.0  # auch ohne Änderung wieder schicken
+DCM_GEFAHR = ("administrator", "manage_guild", "manage_roles")  # Rollen mit diesen Rechten vergibt der Bot nie automatisch
+_dcm: dict = {"t": 0.0, "mitglieder": {}, "rollen": [], "weg": [], "hash": "", "gesendet": 0.0, "log": {}}
+
+
+def _dcm_konten() -> list[str]:
+    ids = set(_dc_links()) | {str(x) for x in (_kv_get("discord_mc_konten", []) or [])}
+    return sorted(i for i in ids if i.isdigit())
+
+
+def _dcm_server():
+    """Jeder Discord-Server einmal: (Client, Server) über alle laufenden Bots."""
+    gesehen = set()
+    for b in _dc_bots():
+        cl = (_dc_run.get(b["id"]) or {}).get("client")
+        if not cl or _dc_status(b["id"]) != "online":
+            continue
+        for g in cl.guilds:
+            if g.id not in gesehen and not getattr(g, "unavailable", False):
+                gesehen.add(g.id)
+                yield cl, g
+
+
+def _dcm_gebbar(g, r) -> bool:
+    """Darf ein Bot diese Rolle vergeben? Irgendein laufender Bot auf dem Server mit „Rollen verwalten“ und höherer Rolle."""
+    if r.is_default() or r.managed or any(getattr(r.permissions, k, False) for k in DCM_GEFAHR):
+        return False
+    return _dcm_geber(g.id, r.id) is not None
+
+
+def _dcm_geber(gid: int, rid: int):
+    """(Server, Rolle) aus Sicht des ersten Bots, der die Rolle vergeben darf."""
+    for b in _dc_bots():
+        cl = (_dc_run.get(b["id"]) or {}).get("client")
+        if not cl or _dc_status(b["id"]) != "online":
+            continue
+        for g in cl.guilds:
+            if g.id != gid or g.me is None or not g.me.guild_permissions.manage_roles:
+                continue
+            r = next((x for x in g.roles if x.id == rid), None)
+            if r is not None and r < g.me.top_role:
+                return g, r
+    return None
+
+
+async def _dcm_mitglied(cl, g, did: str):
+    """Mitglied oder None (nicht auf dem Server). Ohne Mitglieder-Intent ist der Zwischenspeicher veraltet, dann immer frisch holen."""
+    if getattr(cl.intents, "members", False):
+        m = g.get_member(int(did))
+        if m is not None:
+            return m
+    try:
+        return await g.fetch_member(int(did))
+    except Exception as exc:  # noqa: BLE001
+        if getattr(exc, "status", 0) == 404:
+            return None
+        raise
+
+
+async def dcm_rollen_lesen() -> None:
+    """Rollen aller verbundenen Konten über alle laufenden Bots. Nicht lesbare Konten bleiben, wie sie waren."""
+    mitglieder, rollen, unklar, da, gesehen = {}, {}, set(), set(), False
+    for cl, g in _dcm_server():
+        gesehen = True
+        for r in g.roles:
+            booster = bool(getattr(r, "is_premium_subscriber", lambda: False)())
+            if not r.is_default() and (not r.managed or booster):
+                rollen[str(r.id)] = {"id": str(r.id), "name": r.name[:100], "server": g.name[:100], "gebbar": _dcm_gebbar(g, r)}
+        for did in _dcm_konten():
+            try:
+                m = await _dcm_mitglied(cl, g, did)
+            except Exception:  # noqa: BLE001
+                unklar.add(did)
+                continue
+            l = mitglieder.setdefault(did, [])
+            if m is not None:
+                da.add(did)
+                l += [str(r.id) for r in m.roles if not r.is_default()]
+    if not gesehen:
+        return
+    for did in unklar:
+        if did in _dcm["mitglieder"]:
+            mitglieder[did] = _dcm["mitglieder"][did]
+            if did not in _dcm["weg"]:
+                da.add(did)
+        else:
+            mitglieder.pop(did, None)
+    _dcm.update(mitglieder={k: sorted(set(v)) for k, v in mitglieder.items()}, weg=sorted(k for k in mitglieder if k not in da),
+                rollen=sorted(rollen.values(), key=lambda x: (x["server"], x["name"])), bereit=True)
+
+
+async def dcm_soll(soll) -> int:
+    """Rollen geben/nehmen, wie devsven.de es aus den Minecraft-Rängen berechnet hat. Mehrfach dasselbe schadet nicht."""
+    n = 0
+    if not isinstance(soll, dict):
+        return 0
+    for did, x in list(soll.items())[:200]:
+        if not str(did).isdigit() or not isinstance(x, dict):
+            continue
+        for aktion in ("nehmen", "geben"):
+            for rid in [str(r) for r in (x.get(aktion) or []) if str(r).isdigit()]:
+                g0, r0 = next(((g, r) for _, g in _dcm_server() for r in g.roles if r.id == int(rid)), (None, None))
+                if r0 is None or not _dcm_gebbar(g0, r0):
+                    continue
+                g, r = _dcm_geber(g0.id, r0.id)
+                try:
+                    m = await g.fetch_member(int(did))
+                    hat = any(y.id == r.id for y in m.roles)
+                    if aktion == "geben" and not hat:
+                        await m.add_roles(r, reason="Minecraft-Rang (devsven.de)")
+                    elif aktion == "nehmen" and hat:
+                        await m.remove_roles(r, reason="Minecraft-Rang beendet (devsven.de)")
+                    else:
+                        n += 1  # schon so: nur neu lesen
+                        if aktion == "geben":
+                            break
+                        continue
+                    n += 1
+                    event(f"Discord: {m.display_name} {'bekommt' if aktion == 'geben' else 'verliert'} Rolle {r.name} (Minecraft-Rang)")
+                    if aktion == "geben":
+                        break  # eine Rolle reicht
+                except Exception as exc:  # noqa: BLE001
+                    k = f"{did}:{rid}:{aktion}"
+                    if getattr(exc, "status", 0) != 404 and _dcm["log"].get(k, 0) < time.time() - 3600:
+                        _dcm["log"][k] = time.time()
+                        print(f"[Discord] Minecraft-Rolle {r.name} {aktion}: {str(exc)[:150]}", flush=True)
+    return n
+
+
+_dcm_prev_raus = _dca_sync_raus
+
+
+def _dca_sync_raus() -> dict:  # noqa: F811 - + Discord-Rollen für Minecraft-Ränge
+    out = _dcm_prev_raus()
+    if _dcm.get("bereit"):
+        stand = {"mitglieder": _dcm["mitglieder"], "rollen": _dcm["rollen"], "weg": _dcm["weg"]}
+        h = hashlib.md5(_json.dumps(stand, sort_keys=True).encode("utf-8")).hexdigest()
+        if h != _dcm["hash"] or time.time() - _dcm["gesendet"] > DCM_VOLL_S:
+            out["mc_rollen"] = stand
+            out["_dcm_hash"] = h
+    return out
+
+
+_dcm_prev_rein = _dca_sync_rein
+
+
+async def _dca_sync_rein(j: dict, raus: dict) -> None:  # noqa: F811 - + Discord-Rollen für Minecraft-Ränge
+    await _dcm_prev_rein(j, raus)
+    if "_dcm_hash" in raus:
+        _dcm.update(hash=raus["_dcm_hash"], gesendet=time.time())
+    try:
+        if isinstance(j.get("mc_konten"), list):
+            neu = sorted({str(x) for x in j["mc_konten"] if str(x).isdigit()})
+            if neu != (_kv_get("discord_mc_konten", []) or []):
+                _kv_set("discord_mc_konten", neu)
+                _dcm["t"] = 0.0
+        if await dcm_soll(j.get("mc_soll")):
+            _dcm["t"] = 0.0  # gleich neu lesen, damit devsven.de es bestätigt sieht
+        if time.time() - _dcm["t"] >= DCM_TAKT_S:
+            _dcm["t"] = time.time()
+            await dcm_rollen_lesen()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Discord] Rollen für Minecraft: {exc!r}", flush=True)
+
+
+def _dcm_code(code) -> str:
+    return _re.sub(r"[^A-Za-z0-9]", "", str(code or "")).upper()[:12]
+
+
+async def dcm_code_name(uid, code: str) -> tuple[str, str]:
+    """(Minecraft-Name zum Code, Fehlertext)"""
+    try:
+        return str((await _dc_dsv("mc_code", code=_dcm_code(code), discord_id=str(uid))).get("name") or ""), ""
+    except DsvError as exc:
+        return "", f"Das ging nicht: {exc}"
+
+
+async def dcm_verbinden(uid, name: str, code: str) -> str:
+    """/minecraft <Code>: Minecraft-Konto mit dem Discord-Konto verbinden."""
+    try:
+        j = await _dc_dsv("mc_verbinden", code=_dcm_code(code), discord_id=str(uid), discord_name=str(name)[:80])
+    except DsvError as exc:
+        return f"Das ging nicht: {exc}"
+    _kv_set("discord_mc_konten", sorted({*(_kv_get("discord_mc_konten", []) or []), str(uid)}))
+    _dcm["t"] = 0.0
+    dc_sync_anstossen()
+    return (f"✅ Verbunden mit Minecraft-Konto **{_dc_md(j.get('name') or '')}**. Dein Rang kommt in etwa einer Minute im Spiel an. "
+            "Trennen kannst du mit **/minecraft-trennen**.")
+
+
+async def dcm_trennen(uid) -> str:
+    try:
+        j = await _dc_dsv("mc_trennen", discord_id=str(uid))
+    except DsvError as exc:
+        return f"Das ging nicht: {exc}"
+    dc_sync_anstossen()
+    return f"Getrennt von Minecraft-Konto **{_dc_md(j.get('name') or '')}**." if j.get("name") else "Es war kein Minecraft-Konto verbunden."
+
+
+def _dc_md(t) -> str:
+    return _re.sub(r"([\\*_`~|>])", r"\\\1", str(t))[:80]
+
+
+_dcm_prev_cmds = _dca_commands
+
+
+def _dca_commands(cl, bid: str, discord, app_commands) -> None:  # noqa: F811 - + /minecraft
+    _dcm_prev_cmds(cl, bid, discord, app_commands)
+    nur = ("musik", "fragen")  # sonst stünde der Befehl bei jedem Bot einmal
+    if (_dc_bot(bid) or {}).get("rolle") in nur and any(b.get("rolle") not in nur for b in _dc_bots()):
+        return
+    tree = cl.tree
+
+    @tree.command(name="minecraft", description="Minecraft-Konto verbinden: im Spiel /verbinden tippen, dann hier den Code")
+    @app_commands.describe(code="Code aus dem Spiel, z. B. ABCD-2345")
+    async def minecraft(inter, code: str):
+        await inter.response.defer(ephemeral=True)
+        mc, fehler = await dcm_code_name(inter.user.id, code)
+        if not mc:
+            return await inter.followup.send(fehler or "Diesen Code gibt es nicht.", ephemeral=True)
+        # erst fragen: sonst könnte jemand anderes seinen Code schicken und bekäme im Spiel deinen Rang
+        view = discord.ui.View(timeout=300)
+        ja = discord.ui.Button(label="Ja, verbinden", style=discord.ButtonStyle.success)
+
+        async def klick(i2):
+            await i2.response.edit_message(content="Einen Moment …", view=None)
+            await i2.edit_original_response(content=await dcm_verbinden(inter.user.id, inter.user.display_name, code))
+        ja.callback = klick
+        view.add_item(ja)
+        await inter.followup.send(f"Gehört dir das Minecraft-Konto **{_dc_md(mc)}**?\nHat dir jemand anderes diesen Code geschickt? Dann verbinde nicht, "
+                                  "sonst bekommt er im Spiel deinen Rang.", view=view, ephemeral=True)
+
+    @tree.command(name="minecraft-trennen", description="Verbindung zu deinem Minecraft-Konto lösen")
+    async def minecraft_trennen(inter):
+        await inter.response.defer(ephemeral=True)
+        await inter.followup.send(await dcm_trennen(inter.user.id), ephemeral=True)
+
+
 if __name__ == "__main__":
     main()
