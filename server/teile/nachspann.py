@@ -1039,7 +1039,7 @@ _mcc_prev_rein = _dca_sync_rein
 async def _dca_sync_rein(j: dict, raus: dict) -> None:  # noqa: F811 - + Kanal für den Minecraft-Chat
     await _mcc_prev_rein(j, raus)
     if "mc_chat_kanal" in j:
-        _mcc["kanal"] = re.sub(r"\D", "", str(j.get("mc_chat_kanal") or ""))
+        _mcc["kanal"] = "".join(c for c in str(j.get("mc_chat_kanal") or "") if c.isdigit())
 
 
 async def _mcc_senden() -> None:
