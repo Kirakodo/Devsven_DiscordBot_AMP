@@ -150,7 +150,6 @@ async def main():
     b._dc_dsv = dsv
     t = await b.dcm_verbinden(7, "Lena", "abcd-2345")
     check(rufe[-1][0] == "mc_verbinden" and rufe[-1][1]["code"] == "ABCD2345" and "Len\\_a" in t, f"Code mit Strich, Name ohne Formatierung: {t}")
-    check("/verbinden" in await b.dcm_verbinden(7, "Lena"), "ohne Code und ohne Verbindung: Anleitung")
     check((await b.dcm_code_name(7, "falsch"))[1].startswith("Das ging nicht"), "falscher Code: Fehlertext")
     check("Getrennt" in await b.dcm_trennen(7), "trennen")
 

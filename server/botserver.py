@@ -10724,22 +10724,17 @@ async def dcm_code_name(uid, code: str) -> tuple[str, str]:
         return "", f"Das ging nicht: {exc}"
 
 
-async def dcm_verbinden(uid, name: str, code: str = "") -> str:
-    """/minecraft: mit Code verbinden, ohne Code zeigen, was verbunden ist."""
-    code = _dcm_code(code)
+async def dcm_verbinden(uid, name: str, code: str) -> str:
+    """/minecraft <Code>: Minecraft-Konto mit dem Discord-Konto verbinden."""
     try:
-        j = await _dc_dsv("mc_verbinden" if code else "mc_stand", code=code, discord_id=str(uid), discord_name=str(name)[:80])
+        j = await _dc_dsv("mc_verbinden", code=_dcm_code(code), discord_id=str(uid), discord_name=str(name)[:80])
     except DsvError as exc:
         return f"Das ging nicht: {exc}"
-    mc = _dc_md(j.get("name") or "")
-    if not mc:
-        return "Noch nicht verbunden. Tippe im Minecraft-Netzwerk **/verbinden** und schreib dann hier **/minecraft** mit dem Code."
-    if code:
-        _kv_set("discord_mc_konten", sorted({*(_kv_get("discord_mc_konten", []) or []), str(uid)}))
-        _dcm["t"] = 0.0
-        dc_sync_anstossen()
-        return f"✅ Verbunden mit Minecraft-Konto **{mc}**. Dein Rang kommt in etwa einer Minute im Spiel an."
-    return f"✅ Verbunden mit Minecraft-Konto **{mc}** (Rang: {_dc_md(j.get('rang') or '–')}). Trennen: **/minecraft-trennen**"
+    _kv_set("discord_mc_konten", sorted({*(_kv_get("discord_mc_konten", []) or []), str(uid)}))
+    _dcm["t"] = 0.0
+    dc_sync_anstossen()
+    return (f"✅ Verbunden mit Minecraft-Konto **{_dc_md(j.get('name') or '')}**. Dein Rang kommt in etwa einer Minute im Spiel an. "
+            "Trennen kannst du mit **/minecraft-trennen**.")
 
 
 async def dcm_trennen(uid) -> str:
@@ -10766,11 +10761,9 @@ def _dca_commands(cl, bid: str, discord, app_commands) -> None:  # noqa: F811 - 
     tree = cl.tree
 
     @tree.command(name="minecraft", description="Minecraft-Konto verbinden: im Spiel /verbinden tippen, dann hier den Code")
-    @app_commands.describe(code="Code aus dem Spiel (leer = zeigen, was verbunden ist)")
-    async def minecraft(inter, code: str = ""):
+    @app_commands.describe(code="Code aus dem Spiel, z. B. ABCD-2345")
+    async def minecraft(inter, code: str):
         await inter.response.defer(ephemeral=True)
-        if not _dcm_code(code):
-            return await inter.followup.send(await dcm_verbinden(inter.user.id, inter.user.display_name), ephemeral=True)
         mc, fehler = await dcm_code_name(inter.user.id, code)
         if not mc:
             return await inter.followup.send(fehler or "Diesen Code gibt es nicht.", ephemeral=True)
