@@ -245,9 +245,9 @@ def fact_add(text: str, kind: str = "fakt", source: str = "", ref: str = "", sta
     _jv_queue("fakt", text=str(text)[:1000], kind=kind, source=source, ref=ref, status=status, unique_ref=bool(kw.get("unique_ref")))
 
 
-async def _ha_assist_run(text: str, hist: list[dict], dev: str = "discord", ua: str = "Discord") -> dict:
-    """Voller Jarvis (mit Werkzeugen) für gekoppelte Besitzer. Jarvis aus: Antwort von der eigenen KI, ohne Werkzeuge."""
-    r = await _jv_call("assist", timeout=180.0, text=text, hist=hist[-14:], dev=dev, ua=ua)
+async def _ha_assist_run(text: str, hist: list[dict], dev: str = "discord", ua: str = "Discord", wer: str = "") -> dict:
+    """Voller Jarvis (mit Werkzeugen) für gekoppelte Besitzer. wer = Discord-ID: Rückfragen gelten nur für diese Person. Jarvis aus: Antwort von der eigenen KI, ohne Werkzeuge."""
+    r = await _jv_call("assist", timeout=180.0, text=text, hist=hist[-14:], dev=dev, ua=ua, wer=wer)
     if r and r.get("ok"):
         return r.get("antwort") or {"text": "Erledigt."}
     msgs = [{"role": "system", "content": "Du bist Jarvis, der persönliche KI-Assistent. Gerade bist du nur über den Discord-Bot "

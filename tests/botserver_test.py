@@ -121,7 +121,8 @@ async def main():
     b._jv_call = jarvis_an
     a = await b.ai_chat([{"role": "user", "content": "Hi"}], 100, 0.5)
     check(a["text"] == "von Jarvis-KI", "KI über Jarvis, wenn Jarvis an ist")
-    r = await b._ha_assist_run("Licht an", [{"role": "user", "content": "Licht an"}], dev="discord")
+    r = await b._ha_assist_run("Licht an", [{"role": "user", "content": "Licht an"}], dev="discord", wer="42")
+    check(calls[-1][1].get("wer") == "42", "Bot-Server schickt mit, wer fragt (Rückfragen nur für diese Person)")
     check(r["text"] == "voller Jarvis: Licht an", "Besitzer bekommen den vollen Jarvis")
     b.push_app("Neues Ticket", "Discord · Support", kind="discord")
     b.fact_add("Bot ist auf Server X", "fakt", "Discord", "discord:b1:1", "ok", unique_ref=True)
