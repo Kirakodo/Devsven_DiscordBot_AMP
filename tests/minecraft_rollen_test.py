@@ -35,8 +35,17 @@ def check(ok, msg):
         fehler.append(str(msg)[:300])
 
 
-def rolle(i, name, managed=False, booster=False, std=False):
-    return NS(id=i, name=name, managed=managed, is_default=lambda: std, is_premium_subscriber=lambda: booster)
+class Rolle:
+    def __init__(self, i, name, managed, booster, std, rechte):
+        self.id, self.name, self.managed, self.permissions = i, name, managed, NS(**{k: True for k in rechte})
+        self.is_default, self.is_premium_subscriber = (lambda: std), (lambda: booster)
+
+    def __lt__(self, o):  # wie Discord: Reihenfolge auf dem Server
+        return self.id < o.id
+
+
+def rolle(i, name, managed=False, booster=False, std=False, rechte=()):
+    return Rolle(i, name, managed, booster, std, rechte)
 
 
 class Weg(Exception):
@@ -52,11 +61,13 @@ async def main():
 
     async def fetch(i):
         raise Weg(antwort[i])
-    g = NS(id=9, name="Devsven", roles=[alle, vip, boost, bot], get_member=mitglieder.get, fetch_member=fetch)
+    chef, hoch = rolle(5, "Chef", rechte=("administrator",)), rolle(99, "Ganz oben")
+    ich = NS(guild_permissions=NS(manage_roles=True), top_role=rolle(50, "Bot"))
+    g = NS(id=9, name="Devsven", roles=[alle, vip, boost, bot, chef, hoch], get_member=mitglieder.get, fetch_member=fetch, me=ich)
     b._kv_set("discord_dsv_links", [{"discord_id": str(100000000000000000 + n)} for n in (1, 2, 3)])
     b._dc_bots = lambda: [{"id": "x"}]
     b._dc_status = lambda i: "online"
-    b._dc_run["x"] = {"client": NS(guilds=[g])}
+    b._dc_run["x"] = {"client": NS(guilds=[g], intents=NS(members=True))}
 
     check(not b._dcm.get("bereit"), "vor dem ersten Lesen nichts melden")
     await b.dcm_rollen_lesen()
@@ -64,7 +75,10 @@ async def main():
     check(m.get("100000000000000001") == ["2", "3"], f"Rollen des Mitglieds ohne @everyone: {m}")
     check(m.get("100000000000000002") == [], "nicht auf dem Server (404) = keine Rollen")
     check("100000000000000003" not in m, "Discord-Fehler = Konto nicht melden statt Rang wegnehmen")
-    check([r["name"] for r in b._dcm["rollen"]] == ["Server Booster", "VIP"], "Auswahl enthält Booster, aber keine Bot-Rollen")
+    check(b._dcm["weg"] == ["100000000000000002"], "„nicht auf dem Server“ wird getrennt gemeldet")
+    check({r["name"]: r["gebbar"] for r in b._dcm["rollen"]} == {"Chef": False, "Ganz oben": False, "Server Booster": False, "VIP": True},
+          f"nur ungefährliche Rollen unter dem Bot sind vergebbar: {b._dcm['rollen']}")
+    check([r["name"] for r in b._dcm["rollen"]] == ["Chef", "Ganz oben", "Server Booster", "VIP"], "Auswahl enthält Booster, aber keine Bot-Rollen")
     b._dcm_prev_raus = lambda: {}
 
     async def rein(j, raus):
@@ -85,6 +99,99 @@ async def main():
     g.get_member, g.fetch_member = (lambda i: None), kaputt
     await b.dcm_rollen_lesen()
     check(b._dcm["mitglieder"]["100000000000000001"] == ["2"], "Discord-Fehler: letzter Stand bleibt")
+
+    # ---- Rang im Spiel → Rolle in Discord ----
+    mod = rolle(6, "Mod")
+    g.roles.append(mod)
+    taten = []
+
+    class M:
+        display_name = "Lena"
+
+        def __init__(self, rollen):
+            self.roles = rollen
+
+        async def add_roles(self, r, reason=""):
+            taten.append(("+", r.name))
+            self.roles.append(r)
+
+        async def remove_roles(self, r, reason=""):
+            taten.append(("-", r.name))
+            self.roles.remove(r)
+    lena = M([alle, vip])
+
+    async def holen(i):
+        if i != 100000000000000009:
+            raise Weg(404)
+        return lena
+    g.get_member, g.fetch_member = (lambda i: None), holen
+    L = "100000000000000009"
+    await b._dca_sync_rein({"mc_konten": [L], "mc_soll": {L: {"geben": ["5", "99", "6"], "nehmen": ["2"]}}}, {})
+    check(taten == [("-", "VIP"), ("+", "Mod")], f"gibt die erste erlaubte Rolle, nimmt die alte: {taten}")
+    check(b._dcm["mitglieder"].get(L) == ["6"], "wird ohne devsven-Konto beobachtet und gleich neu gelesen")
+    await b._dca_sync_rein({"mc_konten": [L], "mc_soll": {L: {"geben": ["6"], "nehmen": ["2"]}}}, {})
+    check(len(taten) == 2, "derselbe Auftrag noch einmal ändert nichts")
+    await b.dcm_soll({L: {"geben": ["5"]}, "x": {}, "100000000000000002": {"geben": ["6"]}})
+    check(len(taten) == 2, "Admin-Rolle und fremde Leute: nichts")
+    await b._dca_sync_rein({}, {})
+    check(b._kv_get("discord_mc_konten", []) == [L], "ältere Webseite ohne mc_konten: Liste bleibt")
+    ich.guild_permissions.manage_roles = False
+    await b.dcm_soll({L: {"nehmen": ["6"]}})
+    check(len(taten) == 2, "ohne „Rollen verwalten“ kein Versuch")
+
+    # ---- /minecraft ----
+    rufe = []
+
+    async def dsv(aktion, **kw):
+        rufe.append((aktion, kw))
+        if kw.get("code") == "FALSCH":
+            raise b.DsvError("Code unbekannt oder abgelaufen.")
+        return {"ok": True, "name": "Len_a" if aktion != "mc_stand" else "", "rang": "VIP"}
+    b._dc_dsv = dsv
+    t = await b.dcm_verbinden(7, "Lena", "abcd-2345")
+    check(rufe[-1][0] == "mc_verbinden" and rufe[-1][1]["code"] == "ABCD2345" and "Len\\_a" in t, f"Code mit Strich, Name ohne Formatierung: {t}")
+    check("/verbinden" in await b.dcm_verbinden(7, "Lena"), "ohne Code und ohne Verbindung: Anleitung")
+    check((await b.dcm_code_name(7, "falsch"))[1].startswith("Das ging nicht"), "falscher Code: Fehlertext")
+    check("Getrennt" in await b.dcm_trennen(7), "trennen")
+
+    try:
+        import discord
+        from discord import app_commands
+    except ImportError:
+        print("     (discord.py fehlt, Befehle nicht geprüft)")
+        return
+    for typ, alle_bots, soll in (("system", ["system"], True), ("musik", ["musik", "system"], False), ("musik", ["musik"], True)):
+        b._dc_bots = lambda alle_bots=alle_bots: [{"id": r, "rolle": r} for r in alle_bots]
+        b._dc_bot = lambda i, typ=typ: {"id": i, "rolle": typ}
+        b.discord, b.app_commands = discord, app_commands
+        cl = discord.Client(intents=discord.Intents.default())
+        cl.tree = app_commands.CommandTree(cl)
+        b._dca_commands(cl, typ, discord, app_commands)
+        namen = {c.name for c in cl.tree.get_commands()}
+        check(({"minecraft", "minecraft-trennen"} <= namen) == soll, f"/minecraft beim {typ}-Bot (von {alle_bots}): {soll}")
+
+    befehl = None
+    gesendet = []
+
+    class Antwort:
+        async def defer(self, **kw):
+            pass
+
+        async def edit_message(self, **kw):
+            gesendet.append(kw)
+
+    async def senden(text, **kw):
+        gesendet.append({"content": text, **kw})
+
+    async def aendern(**kw):
+        gesendet.append(kw)
+    befehl = cl.tree.get_command("minecraft")
+    inter = NS(response=Antwort(), followup=NS(send=senden), user=NS(id=7, display_name="Lena"), edit_original_response=aendern)
+    n = len(rufe)
+    await befehl.callback(inter, "ABCD-2345")
+    check("Gehört dir" in gesendet[-1]["content"] and [r[0] for r in rufe[n:]] == ["mc_code"], "fragt zuerst nach, verbindet noch nicht")
+    await gesendet[-1]["view"].children[0].callback(inter)
+    check(rufe[-1][0] == "mc_verbinden" and "Verbunden" in gesendet[-1]["content"], "nach dem Klick verbunden")
 
 
 asyncio.run(main())
