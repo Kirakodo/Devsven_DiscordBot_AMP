@@ -1881,6 +1881,7 @@ class _DcLader:
 
     def __init__(self, info: dict, logf):
         self.info, self.logf, self._halt, self.rc = info, logf, threading.Event(), None
+        self.fertig = False  # True = Datei ist ganz angekommen (nur dann taugt sie zum Vorladen)
         r, w = os.pipe()
         self.stdout, self._w = os.fdopen(r, "rb"), os.fdopen(w, "wb", buffering=0)
         threading.Thread(target=self._lauf, daemon=True, name="dc-lader").start()
@@ -1901,8 +1902,9 @@ class _DcLader:
     def _lauf(self) -> None:
         url, pos, gesamt, neu, fehler = self.info["stream"], 0, None, 0, 0
         try:
-            tr = httpx.HTTPTransport(local_address=self.info["netz"]) if self.info.get("netz") else None
-            with httpx.Client(transport=tr, timeout=20.0, follow_redirects=True, headers=self.info.get("headers") or {}) as c:
+            pruefen = not self.info.get("tls_aus")  # Heimweg über Jarvis: eigenes Zertifikat (wie -tls_verify 0 bei ffmpeg)
+            tr = httpx.HTTPTransport(local_address=self.info["netz"], verify=pruefen) if self.info.get("netz") else None
+            with httpx.Client(transport=tr, verify=pruefen, timeout=60.0 if self.info.get("heim") else 20.0, follow_redirects=True, headers=self.info.get("headers") or {}) as c:
                 while not self._halt.is_set() and (gesamt is None or pos < gesamt):
                     bis = pos + DC_LADE_STUECK - 1 if gesamt is None else min(pos + DC_LADE_STUECK, gesamt) - 1
                     try:
@@ -1913,6 +1915,10 @@ class _DcLader:
                                 url = _dc_yt_neue_url(self.info) or url
                                 continue
                             if r.status_code == 416:
+                                self.fertig = pos > 0
+                                break
+                            if r.status_code == 200 and pos > 0:
+                                self._log(f"Lader: Quelle kann nach Abbruch bei Byte {pos} nicht fortsetzen")
                                 break
                             if r.status_code >= 400:
                                 self._log(f"Lader: HTTP {r.status_code} bei Byte {pos} (YouTube liefert keinen Ton)")
@@ -1924,16 +1930,18 @@ class _DcLader:
                             for teil in r.iter_bytes(65536):
                                 if self._halt.is_set():
                                     break
-                                if pos == 0 and n == 0 and teil[:7] in (b"#EXTM3U", b"<!DOCTY", b"<html>\n", b"<?xml v"):
+                                if pos == 0 and teil[:7] in (b"#EXTM3U", b"<!DOCTY", b"<html>\n", b"<?xml v"):
                                     self._log(f"Lader: YouTube schickt keinen Ton, sondern {teil[:7].decode('ascii', 'replace')}… ({r.headers.get('content-type', '')})")
                                     raise ValueError("kein Ton")
-                                if pos == 0 and n == 0:  # Befund für die Konsole: was liefert YouTube wirklich?
+                                if pos == 0:  # Befund für die Konsole: was liefert YouTube wirklich?
                                     print(f"[Discord] Lader: HTTP {r.status_code}, {r.headers.get('content-type', '?')}, "
                                           f"{gesamt or '?'} Bytes, Anfang {teil[:12]!r}", flush=True)
                                 self._w.write(teil)
                                 n += len(teil)
-                            pos += n
+                                pos += len(teil)  # sofort zählen: nach einem Abbruch mitten im Stück genau hier weiter
                             fehler = 0
+                            if r.status_code == 200 and n and not self._halt.is_set():
+                                self.fertig = True
                             if r.status_code == 200 or n == 0:
                                 break  # ganze Datei auf einmal bekommen bzw. nichts mehr da
                     except (BrokenPipeError, ValueError):
@@ -1943,6 +1951,8 @@ class _DcLader:
                         if fehler > 3:
                             self._log(f"Lader: {str(exc)[:150]}")
                             break
+            if gesamt is not None and pos >= gesamt:
+                self.fertig = True
         except Exception as exc:  # noqa: BLE001
             self._log(f"Lader: {str(exc)[:200]}")
         finally:
@@ -2154,7 +2164,10 @@ def _dc_source(discord, info: dict, vol: int, start: float = 0.0, key: str = "x"
     except Exception:  # noqa: BLE001
         pass
     proc = None
-    if info.get("laden") and not info.get("pipe"):  # YouTube: Ton selbst laden (gleiche IP, Stücke, neue Adresse bei 403)
+    if _dc_datei_da(info) and not info.get("pipe"):  # vorgeladen: liegt schon ganz auf dem Server, startet sofort
+        before = "-nostdin -hide_banner -loglevel warning" + (f" -ss {start:.1f}" if start > 1 else "")
+        quelle, pipe, ss = info["datei"], False, ""
+    elif info.get("laden") and not info.get("pipe"):  # YouTube: Ton selbst laden (gleiche IP, Stücke, neue Adresse bei 403)
         proc = _DcLader(info, logf)
         quelle, pipe = proc.stdout, True
         before = "-hide_banner -loglevel warning"
@@ -2409,7 +2422,7 @@ async def _dc_ton_waechter(p: dict, gen: int, src, info: dict, versuch: int, sof
         if ist_yt and _re.search(r"googlevideo|\b403\b", log or "") and info.get("ueber") != "Home Assistant":
             _dc_yt_sperre("YouTube liefert dem Server keinen Ton (HTTP 403)")  # nächste Titel: Weg mit Ton-Probe suchen
         if seite.startswith("http") and not info.get("live") and not cur.get("direkt"):
-            basis = {k: v for k, v in info.items() if k not in ("ueber", "heim", "_benutzt", "pipe", "tls_aus", "laden")}
+            basis = {k: v for k, v in info.items() if k not in ("ueber", "heim", "_benutzt", "pipe", "tls_aus", "laden", "datei")}
             basis["_heim_versucht"] = bool(info.get("_heim_versucht") or info.get("ueber") == "Home Assistant")
             basis["_pipe_versucht"] = bool(info.get("_pipe_versucht") or info.get("pipe"))
             basis["_sc_versucht"] = bool(info.get("_sc_versucht") or "soundcloud" in seite)
@@ -2482,28 +2495,155 @@ async def _dc_pause_fehler(p: dict, vc) -> None:
 
 
 DC_VORAB_MAX_S = 1200.0  # vorab geholte YouTube-Adressen gelten Stunden, sicherheitshalber nach 20 Min neu holen
+DC_VORAB_ANZAHL = 2  # so viele Titel im Voraus
+DC_VORAB_MB = 200  # größere Dateien nicht vorladen (nur die Adresse)
+DC_VORAB_DAUER = 3 * 3600  # längere Titel nicht vorladen; ohne Dauer (Radio, Live) nie
+DC_VORAB_TAKT_S = 5.0
+_dc_vorab_aktiv: set = set()  # Dateien, die gerade geladen werden
+
+
+def _dc_datei_da(info: dict | None) -> bool:
+    d = (info or {}).get("datei")
+    return bool(d) and os.path.exists(d)
+
+
+def _dc_ton_laden(info: dict, halt: threading.Event) -> str:
+    """Ganzen Titel auf den Server laden (Sven 22.12.: nächster Titel lädt sonst erst, wenn er dran ist). "" = nicht möglich."""
+    dauer = float(info.get("dauer") or 0)
+    if info.get("live") or info.get("hls") or not 0 < dauer <= DC_VORAB_DAUER or not str(info.get("stream") or "").startswith("http"):
+        return ""
+    ordner = DC_DIR / "vorab"
+    ordner.mkdir(parents=True, exist_ok=True)
+    ziel = ordner / f"{_secrets.token_hex(8)}.ton"
+    _dc_vorab_aktiv.add(ziel.name)
+    if info.get("heim"):
+        info["_benutzt"] = True  # Adresse gilt nur einmal: ohne fertige Datei holt der Start eine neue
+    lader, n, ok = None, 0, False
+    try:
+        with open(str(ziel) + ".log", "wb") as logf, open(ziel, "wb") as f:
+            lader = _DcLader(info, logf)
+            while not halt.is_set() and n <= DC_VORAB_MB << 20:
+                teil = lader.stdout.read1(65536)
+                if not teil:
+                    break
+                f.write(teil)
+                n += len(teil)
+            ok = lader.fertig and n > 0
+            lader.kill()
+            lader.stdout.close()
+        if ok:
+            print(f"[Discord] Vorgeladen: {info.get('titel') or '?'} ({n / 1048576:.1f} MB)", flush=True)
+        elif not halt.is_set():
+            grund = Path(str(ziel) + ".log").read_text(encoding="utf-8", errors="replace").strip()[-200:]
+            print(f"[Discord] Vorladen ging nicht ganz ({info.get('titel') or '?'}): {grund or f'nach {n} Bytes beendet'}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        ok = False
+        print(f"[Discord] Vorladen: {str(exc)[:200]}", flush=True)
+    finally:
+        for d in [str(ziel) + ".log"] + ([] if ok else [str(ziel)]):
+            try:
+                os.unlink(d)
+            except OSError:
+                pass
+        _dc_vorab_aktiv.discard(ziel.name)
+    return str(ziel) if ok else ""
+
+
+async def _dc_vorab_datei(f, halt: threading.Event) -> None:
+    """Nach der Adresse gleich den Ton holen. Eigener Daemon-Faden: hält das Beenden des Servers nicht auf."""
+    try:
+        info = await asyncio.shield(f)
+    except Exception:  # noqa: BLE001
+        return
+    if not isinstance(info, dict) or halt.is_set():
+        return
+    erg: dict = {}
+    th = threading.Thread(target=lambda: erg.update(d=_dc_ton_laden(info, halt)), daemon=True, name="dc-vorladen")
+    th.start()
+    while th.is_alive():
+        await asyncio.sleep(0.1)
+    if erg.get("d"):
+        info["datei"] = erg["d"]
+
+
+def _dc_vorab_titel(p: dict) -> list:
+    """Titel, die als Nächstes drankommen (auch bei Wiederholen)."""
+    q, cur, loop = list((p.get("queue") or [])[:DC_VORAB_ANZAHL]), p.get("cur"), p.get("loop")
+    if cur and loop == "titel":
+        q = [cur] + q
+    elif cur and loop == "liste":
+        q.append(cur)
+    return [t for i, t in enumerate(q[:DC_VORAB_ANZAHL]) if not any(t is x for x in q[:i])]
 
 
 def _dc_vorladen(p: dict) -> None:
-    """Nächsten Titel schon auflösen, während der aktuelle läuft (Sven 20.12.: „Nächster Titel“ soll sofort gehen)."""
-    q = p.get("queue") or []
-    if not q:
+    """Nächste Titel laden, während der aktuelle läuft: erst die Adresse, dann den ganzen Ton. Immer einer nach dem anderen."""
+    if p.get("cur") and not p.get("_vorab_wache"):
+        p["_vorab_wache"] = asyncio.ensure_future(_dc_vorab_wache(p))
+    for t in _dc_vorab_titel(p):
+        if t.get("direkt") or _dc_datei_da(t.get("_info")):
+            continue
+        f, d = t.get("_vorab_f"), t.get("_vorab_d")
+        if f is not None:
+            if not f.done() or (d is not None and not d.done()):
+                return  # erst diesen fertig laden
+            if not f.cancelled() and not f.exception():
+                if _dc_datei_da(f.result()) or time.time() - float(t.get("_vorab_t") or 0) < DC_VORAB_MAX_S - 60:
+                    continue
+            elif time.time() - float(t.get("_vorab_t") or 0) < 60:  # fehlgeschlagen: nach einer Minute noch einmal
+                continue
+        if time.time() - float(t.get("_vorab_fehl") or 0) < 60:
+            continue
+        t["_vorab_t"], t["_vorab_halt"] = time.time(), threading.Event()
+        f = t["_vorab_f"] = asyncio.ensure_future(asyncio.to_thread(_dc_stream_sync, t))
+        f.add_done_callback(lambda x: x.cancelled() or x.exception())  # nie abgeholt (Titel entfernt): Fehler nicht als Warnung melden
+        t["_vorab_d"] = asyncio.ensure_future(_dc_vorab_datei(f, t["_vorab_halt"]))
         return
-    t = q[0]
-    f = t.get("_vorab_f")
-    if f is not None and (not f.done() or time.time() - float(t.get("_vorab_t") or 0) < DC_VORAB_MAX_S - 60):
+
+
+async def _dc_vorab_wache(p: dict) -> None:
+    """Solange Musik läuft: Liste geändert, Playlist nachgeladen, Adresse abgelaufen, Vorladen gescheitert -> nachholen."""
+    try:
+        while p.get("cur") and any(x is p for x in _dc_player.values()):
+            await asyncio.sleep(DC_VORAB_TAKT_S)
+            try:
+                _dc_vorladen(p)
+                await asyncio.to_thread(_dc_vorab_putzen)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[Discord] Vorladen: {exc!r}", flush=True)
+    finally:
+        p["_vorab_wache"] = None
+
+
+def _dc_vorab_putzen() -> None:
+    """Vorgeladene Dateien löschen, die kein Player bald braucht (auch Reste vom letzten Lauf)."""
+    ordner = DC_DIR / "vorab"
+    if not ordner.is_dir():
         return
-    if time.time() - float(t.get("_vorab_fehl") or 0) < 300:
-        return
-    t["_vorab_t"] = time.time()
-    f = t["_vorab_f"] = asyncio.ensure_future(asyncio.to_thread(_dc_stream_sync, t))
-    f.add_done_callback(lambda x: x.cancelled() or x.exception())  # nie abgeholt (Titel entfernt): Fehler nicht als Warnung melden
+    behalten = set(_dc_vorab_aktiv)
+    for p in list(_dc_player.values()):
+        for t in [p.get("cur") or {}, *(p.get("queue") or [])[:DC_VORAB_ANZAHL + 2], *(p.get("verlauf") or [])[-2:]]:
+            f = t.get("_vorab_f")
+            erg = f.result() if f is not None and f.done() and not f.cancelled() and not f.exception() else None
+            for info in (t.get("_info"), erg):
+                if isinstance(info, dict) and info.get("datei"):
+                    behalten.add(os.path.basename(info["datei"]))
+    for d in ordner.iterdir():
+        try:
+            if d.name not in behalten and d.name.removesuffix(".log") not in behalten and time.time() - d.stat().st_mtime > 60:
+                d.unlink()
+        except OSError:  # noch offen (Windows) oder schon weg
+            pass
 
 
 async def _dc_vorab_holen(t: dict):
-    """Vorab geholten Ton nehmen (läuft das Holen noch: darauf warten statt doppelt holen). None = selbst holen."""
-    f = t.pop("_vorab_f", None)
+    """Vorgeladenen Titel nehmen (läuft das Holen der Adresse noch: darauf warten statt doppelt holen). None = selbst holen."""
+    f, d, halt = t.pop("_vorab_f", None), t.pop("_vorab_d", None), t.pop("_vorab_halt", None)
     ts = float(t.pop("_vorab_t", 0) or 0)
+    if _dc_datei_da(t.get("_info")):  # Wiederholen/Zurück: liegt noch auf dem Server
+        if halt:
+            halt.set()
+        return t["_info"]
     if f is None:
         return None
     try:
@@ -2511,7 +2651,15 @@ async def _dc_vorab_holen(t: dict):
     except Exception:  # noqa: BLE001
         t["_vorab_fehl"] = time.time()
         return None
-    if not isinstance(info, dict) or time.time() - ts > DC_VORAB_MAX_S or info.get("heim") or info.get("live"):
+    if not isinstance(info, dict):
+        return None
+    if info.get("heim") and d is not None and not d.done():  # Heimweg ist langsam: laufendes Laden abwarten statt neu anfangen
+        await asyncio.wait([d], timeout=30.0)
+    if _dc_datei_da(info):
+        return info
+    if halt:
+        halt.set()  # noch nicht ganz da: direkt abspielen, nicht doppelt laden
+    if time.time() - ts > DC_VORAB_MAX_S or info.get("heim") or info.get("live"):
         return None
     return info
 
@@ -2600,7 +2748,7 @@ async def _dc_start_source(p: dict, vc, info: dict, start: float, versuch: int =
         p["gen"] += 1  # altes after() soll nichts mehr starten
         gen = p["gen"]
         vc.stop()
-    if info.get("heim"):
+    if info.get("heim") and not _dc_datei_da(info):
         if info.get("_benutzt"):
             neu = await asyncio.to_thread(_dc_heim, info["heim"], {})
             if neu:

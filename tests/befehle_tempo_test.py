@@ -3,6 +3,8 @@ Prüft ohne Netz:
 - Befehle von devsven.de blockieren den Abgleich nicht (laufen nebenher, der Reihe nach),
 - Ergebnisse, die während eines Abgleichs fertig werden, gehen nicht verloren,
 - nächster Titel wird vorab aufgelöst; „Nächster Titel“ nimmt ihn sofort (kein zweites Auflösen),
+- der ganze Ton der nächsten zwei Titel liegt vorher auf dem Server (Sven 22.12.), startet ohne Netz, wird aufgeräumt;
+  Radio/Live wird nicht vorgeladen, Abbruch mitten im Laden setzt genau fort, halbe Dateien werden nie benutzt,
 - Überspringen macht den alten Titel sofort still,
 - Fehler „fehlt“ pausiert den Abgleich höchstens 60 s (früher 5 Min).
 Aufruf: python tests/befehle_tempo_test.py
@@ -67,6 +69,7 @@ async def befehle():
         return {"ok": True}
     h._dc_dsv = fake_dsv
     h._dc_sync["erledigt"].clear()
+    await h._dc_pakete_kurz()  # Paket-Stand einmal vorab (5 Min. zwischengespeichert): kalt dauert er auf Windows-Runnern bis 11 s
     t0 = time.time()
     r = await h.dc_dsv_sync()
     check(time.time() - t0 < 1.5 and r.get("befehle") == 2, f"Abgleich wartet nicht auf die Befehle ({time.time() - t0:.2f} s)")
@@ -161,6 +164,121 @@ async def vorladen():
     check(gestartet[-1] == "fuenf", f"Vorab kaputt -> beim Abspielen neu geholt: {gestartet}")
 
 
+async def ton_vorladen():
+    """Echter Lader gegen einen kleinen Webserver mit Range (wie googlevideo)."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    ton = os.urandom(9_000_000)  # 3 Stücke zu 4 MB
+    abrufe, st = [], {"abbruch": False, "kaputt": False}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            von, bis = self.headers["Range"].split("=")[1].split("-")
+            von, bis = int(von), min(int(bis), len(ton) - 1)
+            abrufe.append((self.path, von))
+            if st["kaputt"] and von > 0:
+                self.send_response(500)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {von}-{bis}/{len(ton)}")
+            self.send_header("Content-Length", str(bis + 1 - von))
+            self.end_headers()
+            if st["abbruch"]:  # Verbindung reißt mitten im Stück ab
+                st["abbruch"] = False
+                self.wfile.write(ton[von:von + 1_000_000])
+                self.close_connection = True
+                return
+            self.wfile.write(ton[von:bis + 1])
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    basis = f"http://127.0.0.1:{srv.server_port}/"
+    geholt = []
+
+    def stream(t):
+        geholt.append(t["suche"])
+        return {"titel": t["suche"], "dauer": t.get("d", 200), "stream": basis + t["suche"], "url": "", "laden": True}
+    h._dc_stream_sync = stream
+    gestartet = []
+
+    async def start_source(p, vc_, info, start, versuch=0):
+        gestartet.append((info["titel"], h._dc_datei_da(info)))
+    h._dc_start_source = start_source
+    h.DC_VORAB_TAKT_S = 0.2
+    p = {"bid": "b1", "gid": 1, "queue": [{"suche": x} for x in ("a", "b", "c", "d")], "cur": None, "gen": 0, "vol": 60, "loop": "aus"}
+    h._dc_player[("b1", 1)] = p
+
+    async def bis(bed, s=15.0):
+        t0 = time.time()
+        while not bed() and time.time() - t0 < s:
+            await asyncio.sleep(0.05)
+        return bed()
+
+    def datei(t):
+        f = t.get("_vorab_f")
+        i = f.result() if f is not None and f.done() and not f.exception() else {}
+        return i.get("datei") if h._dc_datei_da(i) else ""
+    st["abbruch"] = True
+    await h._dc_play_next(p)
+    b, c, d = p["queue"]
+    check(await bis(lambda: datei(b) and datei(c)), "Ton der nächsten zwei Titel liegt auf dem Server")
+    check(datei(b) and Path(datei(b)).read_bytes() == ton, "Datei stimmt genau, auch nach Abbruch mitten im Laden")
+    await asyncio.sleep(0.6)
+    check(geholt == ["a", "b", "c"], f"höchstens zwei im Voraus, nichts doppelt: {geholt}")
+    n = len(abrufe)
+    t0 = time.time()
+    await h._dc_play_next(p)
+    check(gestartet[-1] == ("b", True) and time.time() - t0 < 0.2 and not any(x[0] == "/b" for x in abrufe[n:]),
+          f"nächster Titel startet aus der Datei, ohne Netz ({time.time() - t0:.3f} s)")
+    # Liste ändert sich ohne eigenen Aufruf (Playlist nachgeladen): die Wache lädt trotzdem vor
+    neu = {"suche": "neu"}
+    p["queue"].insert(0, neu)
+    check(await bis(lambda: datei(neu)), "geänderte Liste: neuer nächster Titel wird von selbst vorgeladen")
+    # Radio (ohne Dauer) nie als Datei, halbe Datei nie benutzen
+    halt = threading.Event()
+    check(h._dc_ton_laden({"titel": "Radio", "dauer": 0, "stream": basis + "r"}, halt) == "", "Radio wird nicht vorgeladen")
+    st["kaputt"] = True
+    check(await asyncio.to_thread(h._dc_ton_laden, {"titel": "halb", "dauer": 9, "stream": basis + "halb"}, halt) == "", "halbe Datei wird verworfen")
+    st["kaputt"] = False
+    # Titel wiederholen: gleiche Datei noch einmal
+    p["loop"] = "titel"
+    ng = geholt.count("b")
+    await h._dc_play_next(p)
+    check(gestartet[-1] == ("b", True) and geholt.count("b") == ng, "Titel wiederholen: gleiche Datei, nicht neu geladen")
+    # Quelle: ffmpeg liest die Datei direkt, kein Lader
+    import subprocess
+    ff = h._ffmpeg() or shutil.which("ffmpeg")
+    try:
+        import discord
+    except ImportError:
+        discord = None
+    if ff and discord:
+        wav = tmp / "t.wav"
+        subprocess.run([ff, "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=3", str(wav)], check=True)
+        src = h._dc_source(discord, {"datei": str(wav), "laden": True, "stream": basis + "x"}, 60)
+        n = len(abrufe)
+        t0 = time.time()
+        ok = bool(src.read())
+        check(ok and src.proc is None and len(abrufe) == n, f"Ton kommt aus der Datei ({time.time() - t0:.2f} s)")
+        src.cleanup()
+    else:
+        print("--   ffmpeg/discord.py fehlt, Quelle nicht geprüft")
+    # Aufräumen: nach dem Ende bleibt nichts liegen
+    p["cur"], p["queue"], p["verlauf"] = None, [], []
+    await asyncio.sleep(0.5)
+    check(not p.get("_vorab_wache"), "Wache endet mit der Musik")
+    for f in (h.DC_DIR / "vorab").iterdir():
+        os.utime(f, (1, 1))
+    h._dc_vorab_putzen()
+    check(not list((h.DC_DIR / "vorab").iterdir()), "vorgeladene Dateien werden aufgeräumt")
+    h._dc_player.clear()
+    srv.shutdown()
+
+
 async def backoff():
     from hud_server import DsvError
     calls = {"n": 0}
@@ -184,6 +302,7 @@ async def main():
     h._db_init()
     await befehle()
     await vorladen()
+    await ton_vorladen()
     await backoff()
 
 
