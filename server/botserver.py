@@ -245,9 +245,9 @@ def fact_add(text: str, kind: str = "fakt", source: str = "", ref: str = "", sta
     _jv_queue("fakt", text=str(text)[:1000], kind=kind, source=source, ref=ref, status=status, unique_ref=bool(kw.get("unique_ref")))
 
 
-async def _ha_assist_run(text: str, hist: list[dict], dev: str = "discord", ua: str = "Discord") -> dict:
-    """Voller Jarvis (mit Werkzeugen) für gekoppelte Besitzer. Jarvis aus: Antwort von der eigenen KI, ohne Werkzeuge."""
-    r = await _jv_call("assist", timeout=180.0, text=text, hist=hist[-14:], dev=dev, ua=ua)
+async def _ha_assist_run(text: str, hist: list[dict], dev: str = "discord", ua: str = "Discord", wer: str = "") -> dict:
+    """Voller Jarvis (mit Werkzeugen) für gekoppelte Besitzer. wer = Discord-ID: Rückfragen gelten nur für diese Person. Jarvis aus: Antwort von der eigenen KI, ohne Werkzeuge."""
+    r = await _jv_call("assist", timeout=180.0, text=text, hist=hist[-14:], dev=dev, ua=ua, wer=wer)
     if r and r.get("ok"):
         return r.get("antwort") or {"text": "Erledigt."}
     msgs = [{"role": "system", "content": "Du bist Jarvis, der persönliche KI-Assistent. Gerade bist du nur über den Discord-Bot "
@@ -3258,13 +3258,14 @@ async def dc_frage(b: dict, text: str, uid, name: str, ch_key: str, guild: str =
     if not voll and _dc_stufe(b, user, "fragen") < 1:
         return "Fragen an mich darf deine Gruppe hier nicht stellen."
     # Voller Jarvis (Werkzeuge) und reine KI-Antworten bekommen getrennte Verläufe: nichts Privates in fremde Antworten
-    hist = _dc_hist.setdefault(ch_key + (":voll" if voll else ""), [])
+    # und voller Jarvis je Person einen eigenen: ein „Ja“ darf nie auf die Rückfrage an jemand anderen passen
+    hist = _dc_hist.setdefault(ch_key + (f":voll:{uid}" if voll else ""), [])
     hist.append({"role": "user", "content": text if owner else f"{name}: {text}"})
     del hist[:-14]
     try:
         if voll:
             res = await _ha_assist_run(text if owner else f"(Discord, {name}) {text}", [dict(m) for m in hist], dev="discord",
-                                       ua=f"Discord ({b.get('name')}, {name})")
+                                       ua=f"Discord ({b.get('name')}, {name})", wer=str(uid))
             ans = res.get("text") or "Erledigt."
             if res.get("confirm"):
                 ans += "\n\n*Antworte mit „Ja“ oder „Nein“.*"
@@ -7232,7 +7233,8 @@ def _dca_commands(cl, bid: str, discord, app_commands) -> None:
             return await inter.response.send_message("/jarvis ist bei diesem Bot aus.", ephemeral=True)
         await inter.response.defer(ephemeral=True, thinking=True)
         try:
-            res = await _ha_assist_run(befehl, [{"role": "user", "content": befehl}], dev="discord", ua=f"Discord /jarvis ({inter.user.display_name})")
+            res = await _ha_assist_run(befehl, [{"role": "user", "content": befehl}], dev="discord", ua=f"Discord /jarvis ({inter.user.display_name})",
+                                       wer=str(inter.user.id))
             ans = res.get("text") or "Erledigt."
         except Exception as exc:  # noqa: BLE001
             ans = f"Ging nicht: {str(exc)[:200]}"

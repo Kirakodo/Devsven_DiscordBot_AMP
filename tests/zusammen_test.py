@@ -131,11 +131,15 @@ async def main():
     check(not bs._dca_cfg(bs._dc_bot("b1"))["willkommen"]["an"], f"Nach Ja: auf dem Bot-Server aus ({r.get('meldung') or r.get('fehler')})")
 
     # Bot-Server fragt Jarvis
-    async def assist(text, hist, dev="", ua=""):
+    seen_wer = []
+    async def assist(text, hist, dev="", ua="", wer=""):
+        seen_wer.append(wer)
         return {"text": f"Jarvis erledigt: {text}"}
     jv._ha_assist_run = assist
     ans = await bs.dc_frage(bs._dc_bot("b1"), "Mach das Licht an", "42", "Sven", "k1")
     check(ans == "Jarvis erledigt: Mach das Licht an", f"Besitzer in Discord bekommt vollen Jarvis: {ans}")
+    if any(seen_wer):  # älteres Jarvis kennt die Person noch nicht
+        check(seen_wer == ["42"], f"Jarvis weiß, wer gefragt hat (Rückfragen nur für diese Person): {seen_wer}")
     pushes, fakten = [], []
     jv.push_app = lambda text, title="", *a, **k: pushes.append(text) or (True, "")
     jv.fact_add = lambda text, *a, **k: fakten.append(text) or 1
