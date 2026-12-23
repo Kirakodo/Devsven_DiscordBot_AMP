@@ -3,8 +3,11 @@ Die Webseite ist nachgestellt (httpx.MockTransport). Aufruf: python tests/mc_bru
 """
 import asyncio
 import base64
+import http.server
 import json
+import socket
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -48,6 +51,52 @@ def seite(req: httpx.Request) -> httpx.Response:
         roh = base64.b64decode(j["b64"]) if "b64" in j else j["roh"].encode()
         raus.append({"id": j["id"], "code": 200, "text": json.dumps({"ok": True, "ziel": j["ziel"], "laenge": len(roh), "echo": roh.decode("utf-8", "replace")[:80], "karte": j.get("karte")})})
     return httpx.Response(200, json={"ok": True, "antworten": raus, "namen": {"srv-1": "Hub\n\x1b[31m", "SRV-2": "Skyblock"}})
+
+
+def java_anfrage(port: int, inhalt: bytes) -> bytes:
+    """So fragt Java (HttpClient ab Werk): bietet HTTP/2 an und schickt den Inhalt getrennt hinterher"""
+    with socket.create_connection(("127.0.0.1", port), timeout=15) as s:
+        s.sendall(b"POST /_scripts/php/interface/minecraft_tickets_netz.php HTTP/1.1\r\nConnection: Upgrade, HTTP2-Settings\r\nContent-Length: " + str(len(inhalt)).encode()
+                  + b"\r\nHost: 127.0.0.1\r\nHTTP2-Settings: AAEAAEAAAAIAAAABAAMAAABkAAQBAAAAAAUAAEAA\r\nUpgrade: h2c\r\nContent-Type: application/json\r\nX-Netz-Key: " + b"k" * 48 + b"\r\n\r\n")
+        time.sleep(0.05)
+        s.sendall(inhalt)
+        return s.recv(65536)
+
+
+def echter_start() -> None:
+    """Brücke wie im Betrieb über starten(), dahinter eine kleine Webseite"""
+    da = []
+
+    class Seite(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            d = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            da.append((self.headers.get("Accept-Encoding"), d["jobs"]))
+            t = json.dumps({"ok": True, "antworten": [{"id": j["id"], "code": 200, "text": '{"ok":true}'} for j in d["jobs"]]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(t)))
+            self.end_headers()
+            self.wfile.write(t)
+
+        def log_message(self, *a):
+            pass
+
+    web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Seite)
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    b = m.starten(lambda: f"http://127.0.0.1:{web.server_port}", lambda: "test", port=port)
+    for _ in range(100):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            break
+        except OSError:
+            time.sleep(0.1)
+    inhalt = '{"aktion":"ticket_neu","text":"Grüße"}'.encode()
+    r = java_anfrage(port, inhalt)
+    check(b.laeuft and r.startswith(b"HTTP/1.1 200") and da and da[0][1][0].get("roh") == inhalt.decode(), "Java mit HTTP/2-Angebot: Inhalt kommt bei der Webseite an")
+    check(bool(da) and da[0][0] == "identity", "Webseite soll die Antwort nicht packen")
+    web.shutdown()
 
 
 async def main():
@@ -139,6 +188,7 @@ async def main():
     r, _ = await frage("style", {"server": "a"})
     check(r.json().get("einzeln") == "minecraft_style_netz.php", "Webseite ohne Bündel: einzeln weiterreichen")
     lauf.cancel()
+    await asyncio.to_thread(echter_start)
     print("\n" + ("ALLES OK" if not fehler else f"{len(fehler)} FEHLER"))
     return 1 if fehler else 0
 

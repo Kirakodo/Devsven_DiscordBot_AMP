@@ -233,7 +233,7 @@ class Bruecke:
         self.takt.append((time.time(), len(jobs)))
         r = await self.client.post(self.basis().rstrip("/") + PFAD + "minecraft_buendel.php",
                                    content=json.dumps({"v": 1, "bruecke": stand, "jobs": liste}, ensure_ascii=False).encode(),
-                                   headers={"Content-Type": "application/json", "X-Netz-Key": jobs[0].key, "User-Agent": "Devsven_Bruecke/1"})
+                                   headers={"Content-Type": "application/json", "X-Netz-Key": jobs[0].key, "User-Agent": "Devsven_Bruecke/1", "Accept-Encoding": "identity"})
         if r.status_code == 403:       # falscher Schlüssel: keine Störung der Webseite
             if time.time() - self.schluessel_t > 600:
                 self.schluessel_t = time.time()
@@ -271,7 +271,7 @@ class Bruecke:
                 j.fertig.set_result((int(a["code"]), str(a.get("text", "")).encode()))
 
     async def _einzeln(self, j: Job) -> None:
-        kopf = {"Content-Type": j.art, "X-Netz-Key": j.key, "User-Agent": j.agent or "Devsven_Bruecke/1"}
+        kopf = {"Content-Type": j.art, "X-Netz-Key": j.key, "User-Agent": j.agent or "Devsven_Bruecke/1", "Accept-Encoding": "identity"}
         if j.karte is not None:
             kopf["X-Karte"] = j.karte
         async with self.direkt_sperre:
@@ -336,7 +336,8 @@ def starten(basis, version, host: str = "127.0.0.1", port: int = 8791) -> Brueck
 
     def _lauf():
         try:
-            uvicorn.Server(uvicorn.Config(app_bauen(b), host=host, port=port, log_level="error", access_log=False, timeout_graceful_shutdown=2)).run()
+            # h11 statt httptools: Java bietet beim ersten Aufruf HTTP/2 an („Upgrade: h2c“), dann verliert httptools den Inhalt (Tickets, 23.12.2026)
+            uvicorn.Server(uvicorn.Config(app_bauen(b), host=host, port=port, http="h11", log_level="error", access_log=False, timeout_graceful_shutdown=2)).run()
         except BaseException as exc:  # noqa: BLE001 - uvicorn beendet sich bei belegtem Port mit SystemExit
             b.fehler, b.pause_bis = f"nicht gestartet ({type(exc).__name__})", float("inf")
         b.laeuft = False
