@@ -200,6 +200,21 @@ async def main():
     o = out.getvalue()
     check("0 von 2 online" in o and "DJ Jarvis" in o and key in o and "Ruhig: startet" in o and "nicht gefunden" in o and "„quatsch“ gibt es nicht" in o, o[:400])
 
+    # Konsole: eine kurze Meldung statt zwei langen (Sven 23.12.)
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        g = ("Dem Bot fehlt im Sprachkanal „___hidden___“ das Recht „Kanal ansehen“. In Discord: Kanal bearbeiten → Berechtigungen → Rolle des Bots → "
+             "„Kanal ansehen“, „Verbinden“ und „Sprechen“ erlauben.")
+        b.print(f"[Discord] 24/7-Kanal Bot_System › ___hidden___: {g}", flush=True)
+        b.event(f"Discord: Bot_System kommt nicht in den 24/7-Kanal ___hidden___: {g[:160]}")
+        b.print("[Discord] 24/7-Kanal DJ › Musik: Zeitüberschreitung (Versuch 5, nächster in 15 min)")
+        b.event("Discord: DJ ist im 24/7-Kanal Musik")
+        b.event("Jarvis: verbunden")
+    z = out.getvalue().splitlines()
+    check(z == ["[Discord] Bot_System kommt nicht in seinen 24/7-Kanal: Recht „Kanal ansehen“ fehlt. In Discord der Bot-Rolle in diesem Kanal „Kanal ansehen“, „Verbinden“ und „Sprechen“ erlauben.",
+                "[Discord] DJ kommt nicht in den 24/7-Kanal „Musik“: Zeitüberschreitung (Versuch 5, nächster in 15 min)",
+                "[Discord] DJ ist im 24/7-Kanal Musik", "[Bots] Jarvis: verbunden"], f"Konsole ohne doppelte Meldungen: {z}")
+
     # Selbst-Update: Anfrage für start.sh, Dienst endet mit 42
     ende = []
     b._dcb_beenden = lambda code: ende.append(code)
