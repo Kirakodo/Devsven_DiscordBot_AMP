@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import builtins as _builtins
 import contextvars
 import datetime as _dt
 import difflib as _difflib
@@ -70,8 +71,35 @@ USER_TITLE = _env("DCB_USER_TITLE", "Sir")
 app = FastAPI(title="Discord-Bot-Server", docs_url=None, redoc_url=None, openapi_url=None)
 
 
+# ---------------- Ausgabe in der AMP-Konsole ----------------
+# Der Discord-Teil kommt unverändert aus Jarvis. Dort gehen event() (Ereignisliste) und print() (Log) an zwei Orte, hier landen beide in der Konsole.
+# Deshalb wird die Ausgabe hier zentral geordnet: eine Meldung statt zwei, kurz, ohne Discords Platzhalter für unsichtbare Kanäle.
+_KON_DOPPELT = _re.compile(r"^Discord: .+ (?:kommt nicht in den 24/7-Kanal|hat jetzt „Verbinden“ im Kanal) ")
+_KON_247 = _re.compile(r"^\[Discord\] 24/7-Kanal (.+?) › (.*?): (.*?)( \(Versuch \d+, nächster in \d+ min\))?$", _re.S)
+_KON_RECHT = _re.compile(r"^Dem Bot fehlt im Sprachkanal „.*?“ das Recht „(.+?)“\.", _re.S)
+_KON_HIDDEN = "___hidden___"   # so nennt Discord einen Kanal, den der Bot nicht sehen darf
+
+
+def _konsole_text(t: str) -> str:
+    m = _KON_247.match(t)
+    if m:
+        bot, kanal, grund, versuch = m[1], m[2], m[3], m[4] or ""
+        wo = "seinen 24/7-Kanal" if kanal == _KON_HIDDEN else f"den 24/7-Kanal „{kanal}“"
+        r = _KON_RECHT.match(grund)
+        if r:
+            grund = f"Recht „{r[1]}“ fehlt. In Discord der Bot-Rolle in diesem Kanal „Kanal ansehen“, „Verbinden“ und „Sprechen“ erlauben."
+        t = f"[Discord] {bot} kommt nicht in {wo}: {grund}{versuch}"
+    return t.replace(f"„{_KON_HIDDEN}“", "(für den Bot unsichtbar)").replace(_KON_HIDDEN, "(für den Bot unsichtbar)")
+
+
+def print(*a, **k) -> None:  # noqa: A001 - gilt nur in dieser Datei
+    _builtins.print(*(_konsole_text(x) if isinstance(x, str) else x for x in a), **k)
+
+
 def event(msg: str) -> None:
-    print(f"[Bots] {msg}", flush=True)
+    if _KON_DOPPELT.match(msg):   # steht schon als [Discord]-Zeile da
+        return
+    print(f"[Discord] {msg[9:]}" if msg.startswith("Discord: ") else f"[Bots] {msg}", flush=True)
 
 
 def _tz(name: str = ""):
