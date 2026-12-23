@@ -15,6 +15,8 @@ import mc_bruecke as m  # noqa: E402
 
 m.WARTEN, m.WARTEN_PROTOKOLL = 0.4, 0.1
 KEY = "k" * 48
+konsole = []
+m.melde = konsole.append
 fehler, rufe = [], []
 lage = {"art": "gut"}
 
@@ -45,7 +47,7 @@ def seite(req: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"ok": True, "antworten": raus, "abbruch": "kaputt"})
         roh = base64.b64decode(j["b64"]) if "b64" in j else j["roh"].encode()
         raus.append({"id": j["id"], "code": 200, "text": json.dumps({"ok": True, "ziel": j["ziel"], "laenge": len(roh), "echo": roh.decode("utf-8", "replace")[:80], "karte": j.get("karte")})})
-    return httpx.Response(200, json={"ok": True, "antworten": raus})
+    return httpx.Response(200, json={"ok": True, "antworten": raus, "namen": {"srv-1": "Hub\n\x1b[31m", "SRV-2": "Skyblock"}})
 
 
 async def main():
@@ -67,6 +69,18 @@ async def main():
     d = json.loads(rufe[0][1])
     check(sorted(d["bruecke"]["server"]) == [f"srv-{i}" for i in range(5)] and d["bruecke"]["version"] == "9.9", "Stand der Brücke geht mit")
     check(max(z for _, z in r) < 0.8, "Antwort nach der Sammelzeit")
+
+    # Einträge in der Konsole
+    b.server_melden()
+    b.server_melden()
+    check(len(konsole) == 5 and "Skyblock fragt jetzt über die Brücke." in konsole and "Server srv-3 fragt jetzt über die Brücke." in konsole, "jeder neue Server wird einmal gemeldet, mit Namen")
+    check(all(x.isprintable() for x in konsole), "Steuerzeichen im Namen kommen nicht in die Konsole")
+    check(b.bericht() == "Letzte 5 Min.: 5 Server, 30 Abfragen in 1 Aufruf an devsven.de.", b.bericht())
+    b.server["srv-2"] -= 400
+    konsole.clear()
+    b.server_melden()
+    check(len(konsole) == 1 and konsole[0].startswith("Skyblock hat seit 5 Minuten"), "verschwundener Server wird gemeldet")
+    konsole.clear()
 
     # Eiliges wartet nicht
     a = asyncio.create_task(frage("schutz", {"server": "srv-1"}))
@@ -113,10 +127,12 @@ async def main():
     x = await asyncio.gather(*[frage("", {"server": "a"}) for _ in range(20)])
     check(r.status_code == 503 and n == 1 and len(rufe) == 1 and all(y[0].status_code == 503 and y[1] < 0.2 for y in x), "Störung: 1 Versuch, 20 weitere Abfragen belasten die Seite nicht")
     check(9 <= b.pause <= 10 and b.stand()["fehler"], "Pause 10 s, steht in der Anzeige")
+    check(sum("antwortet nicht" in x for x in konsole) == 1 and "antwortet seit" in b.bericht(), "Störung steht einmal in der Konsole")
     lage["art"] = "gut"
     b.pause_bis = 0.0
     r, _ = await frage("", {"server": "a"})
     check(r.status_code == 200 and b.pause == 0, "danach läuft es von selbst weiter")
+    check("antwortet wieder" in konsole[-1] and not b.weg_seit, "Ende der Störung steht in der Konsole")
 
     # Webseite noch ohne Bündel
     lage["art"] = "alt"

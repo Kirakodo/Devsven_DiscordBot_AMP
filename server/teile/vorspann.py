@@ -34,6 +34,9 @@ import warnings
 from pathlib import Path
 from urllib.parse import parse_qs, quote as _quote, urlparse
 
+# start.sh startet mit „python -I“, dann sucht Python nicht im eigenen Ordner. Hinten anhängen, damit alle Dateien neben dieser gefunden werden.
+_sys.path.append(str(Path(__file__).resolve().parent))
+
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response

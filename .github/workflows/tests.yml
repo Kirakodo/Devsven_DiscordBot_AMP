@@ -56,6 +56,9 @@ jobs:
         run: python tests/minecraft_rollen_test.py
       - name: "Minecraft-Brücke: viele Abfragen in einem Aufruf"
         run: python tests/mc_bruecke_test.py
+      - name: "Start wie auf dem AMP-Rechner (start.sh): Brücke läuft, alle Dateien gefunden"
+        timeout-minutes: 3
+        run: python tests/start_test.py
       - name: Eigene Cronjobs (devsven.de › System › Cronjobs)
         run: python tests/cronjobs_test.py
       - name: Start- und Installationsskripte

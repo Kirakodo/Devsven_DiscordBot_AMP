@@ -428,6 +428,54 @@ def _mcb_stand() -> dict | None:
     return {"port": DCB_MC_PORT, "laeuft": b.laeuft, **b.stand()} if b else None
 
 
+# ---------------- Einträge in der Konsole: Verbindungen (23.12.2026) ----------------
+# Gemeldet wird nur ein Wechsel, der zwei Prüfungen lang hält. Kurze Aussetzer füllen die Konsole sonst.
+_mld: dict = {"ist": {}, "kandidat": {}}
+
+
+def _melder_stand() -> dict:
+    """Name -> (geht, Grund), nur was schon einmal geprüft wurde"""
+    o = {}
+    if _dsv_sys() and _dc_sync.get("ok") is not None:
+        o["devsven.de"] = (bool(_dc_sync["ok"]), str(_dc_sync.get("fehler") or ""))
+    if _jv_conf()["url"] and _jv["t"]:
+        o["Jarvis"] = (bool(_jv["online"]), str(_jv["fehler"] or ""))
+    for b in _dc_bots():
+        r = _dc_run.get(b["id"]) or {}
+        st = _dc_status(b["id"])
+        if st in ("online", "aus", "fehler"):
+            o[f"Bot {b.get('name')}"] = (st == "online", str(r.get("fehler") or st))
+    return o
+
+
+def _melder_pruefen() -> None:
+    neu = _melder_stand()
+    for k, (gut, grund) in neu.items():
+        if _mld["ist"].get(k) == gut:
+            _mld["kandidat"].pop(k, None)
+        elif _mld["kandidat"].get(k) != gut:
+            _mld["kandidat"][k] = gut
+        else:
+            erst = k not in _mld["ist"]
+            _mld["ist"][k] = gut
+            _mld["kandidat"].pop(k, None)
+            if erst and k.startswith("Bot ") and (gut or grund == "aus"):
+                continue   # „online“ meldet der Bot beim Start selbst, abgeschaltete Bots sind kein Fehler
+            if gut:
+                event(f"{k}: {'verbunden' if erst else 'wieder verbunden'}")
+            else:
+                event(f"{k}: nicht verbunden ({' '.join(grund.split())[:160] or 'ohne Grund'})")
+
+
+async def _melder_loop() -> None:
+    while True:
+        await asyncio.sleep(15)
+        try:
+            _melder_pruefen()
+        except Exception as exc:  # noqa: BLE001
+            event(f"Konsole: {exc!r}")
+
+
 # ---------------- AMP-Konsole ----------------
 KONSOLE_HILFE = ("Befehle: status · bots · start NAME · stop NAME · neustart NAME · schluessel · jarvis ADRESSE · update · hilfe · stop")
 
@@ -539,6 +587,7 @@ async def _dcb_startup() -> None:
     asyncio.create_task(_upd_loop())
     asyncio.create_task(_vtags_refresh())
     _mcb_start()
+    asyncio.create_task(_melder_loop())
     if _sys.stdin and not _sys.stdin.isatty() and os.environ.get("DCB_KONSOLE", "1") == "1":
         threading.Thread(target=_konsole_lesen, args=(asyncio.get_running_loop(),), daemon=True).start()
 
@@ -967,6 +1016,20 @@ async def _dcc_discord(job: dict) -> dict:
             "meldung": str(r.get("fehler") or r.get("meldung") or "Erledigt.")[:300]}
 
 
+_dcc_gemeldet: dict = {}
+
+
+def _dcc_melden(job: dict, r: dict, wie: str) -> None:
+    """Konsole: jeder Wechsel zwischen Erfolg und Fehler und jeder Start von Hand sofort, sonst höchstens einmal je Stunde."""
+    jid, ok = str(job.get("id")), bool(r.get("ok"))
+    war, t = _dcc_gemeldet.get(jid, (None, 0.0))
+    if wie == "plan" and war == ok and time.time() - t < 3600:
+        return
+    _dcc_gemeldet[jid] = (ok, time.time())
+    grund = "" if ok else ": " + " ".join(str(r.get("meldung") or "ohne Grund").split())[:160]
+    print(f"[Cron] „{job.get('name') or jid}“ {'erledigt' if ok else 'fehlgeschlagen'}{grund}", flush=True)
+
+
 async def dcc_ausfuehren(job: dict, wie: str = "plan") -> dict:
     jid = str(job.get("id"))
     if jid in _dcc_laeuft:
@@ -980,6 +1043,7 @@ async def dcc_ausfuehren(job: dict, wie: str = "plan") -> dict:
         r = {"ok": False, "meldung": f"Fehler: {str(exc)[:200]}"}
     finally:
         _dcc_laeuft.discard(jid)
+    _dcc_melden(job, r, wie)
     lauf = {"job": jid, "t": int(t), "wie": wie, "ok": bool(r.get("ok")), "status": r.get("status"), "ms": r.get("ms"), "meldung": r.get("meldung", "")}
     q = _kv_get("dcc_laeufe", []) or []
     q.append(lauf)

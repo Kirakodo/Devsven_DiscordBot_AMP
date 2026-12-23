@@ -41,7 +41,7 @@ Die Devsven-Plugins der Minecraft-Server auf demselben Rechner fragen `http://12
 die Abfragen einige Sekunden und schickt sie als einen Aufruf an devsven.de. Ist die Webseite nicht erreichbar, laufen die Server mit dem letzten Stand weiter.
 
 - Umstellen: devsven.de → Interface → Minecraft → Verbindung. Von außen ist der Port nicht erreichbar, in der Firewall ist nichts zu öffnen.
-- Prüfen: AMP-Konsole `status`.
+- Prüfen: AMP-Konsole `status`. Dort erscheinen auch von selbst Einträge mit `[Brücke]`: neue und verschwundene Server, Ausfälle der Webseite, alle 5 Minuten eine Zusammenfassung.
 - Anderer Port oder aus (`0`): Umgebungsvariable `DCB_MC_PORT`.
 
 ## Bedienen
