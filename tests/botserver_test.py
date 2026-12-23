@@ -198,7 +198,7 @@ async def main():
         await b._konsole("start gibtsnicht")
         await b._konsole("quatsch")
     o = out.getvalue()
-    check("Bots: 2" in o and "DJ Jarvis" in o and key in o and "Ruhig: startet" in o and "nicht gefunden" in o and "Befehle:" in o, o[:400])
+    check("0 von 2 online" in o and "DJ Jarvis" in o and key in o and "Ruhig: startet" in o and "nicht gefunden" in o and "„quatsch“ gibt es nicht" in o, o[:400])
 
     # Selbst-Update: Anfrage für start.sh, Dienst endet mit 42
     ende = []

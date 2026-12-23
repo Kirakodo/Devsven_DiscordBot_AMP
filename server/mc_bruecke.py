@@ -30,6 +30,18 @@ MAX_BUENDEL = 4_000_000
 MAX_ROH = 8_388_608
 MAX_JOBS = 100
 PAUSE_MAX = 60.0
+WEG_NACH = 300          # so lange ohne Abfrage gilt ein Server als weg
+BERICHT = 300.0         # Zusammenfassung in der Konsole
+MELDER_TAKT = 10.0
+
+
+def melde(text: str) -> None:
+    """Eintrag in der AMP-Konsole"""
+    print(f"[Brücke] {text}", flush=True)
+
+
+def _zahl(n: int, eins: str, viele: str) -> str:
+    return f"{n} {eins if n == 1 else viele}"
 
 
 class Job:
@@ -72,6 +84,49 @@ class Bruecke:
         self.direkt_sperre = asyncio.Semaphore(1)
         self.seit = time.time()
         self.laeuft = False
+        self.namen: dict[str, str] = {}                 # Kennung -> Name, kommt von der Webseite mit
+        self.da: set[str] = set()                       # Server, die in der Konsole schon gemeldet sind
+        self.weg_seit = 0.0                             # Beginn der Störung (Unixzeit)
+        self.schluessel_t = 0.0
+
+    # ---------- Konsole ----------
+    def name(self, sid: str) -> str:
+        return self.namen.get(sid) or f"Server {sid[:8]}"
+
+    def _namen_merken(self, d) -> None:
+        if isinstance(d, dict):
+            self.namen = {str(k).lower(): n for k, v in list(d.items())[:200] if (n := "".join(z for z in str(v) if z.isprintable()).strip()[:40])}
+
+    def server_melden(self) -> None:
+        """Neue und verschwundene Server"""
+        jetzt = time.time()
+        for sid, t in list(self.server.items()):
+            if sid not in self.da and jetzt - t < WEG_NACH:
+                self.da.add(sid)
+                melde(f"{self.name(sid)} fragt jetzt über die Brücke.")
+            elif sid in self.da and jetzt - t >= WEG_NACH:
+                self.da.discard(sid)
+                melde(f"{self.name(sid)} hat seit {WEG_NACH // 60} Minuten nichts mehr gefragt (Server aus oder direkt verbunden).")
+
+    def bericht(self) -> str:
+        """Zusammenfassung der letzten 5 Minuten, leer wenn nichts los war"""
+        ab = time.time() - 300
+        t = [n for z, n in self.takt if z > ab]
+        if self.weg_seit:
+            return f"devsven.de antwortet seit {max(1, round((time.time() - self.weg_seit) / 60))} Min. nicht ({self.fehler}). Die Server laufen mit dem letzten Stand weiter."
+        if not t:
+            return ""
+        return f"Letzte 5 Min.: {_zahl(len(self.da), 'Server', 'Server')}, {_zahl(sum(t), 'Abfrage', 'Abfragen')} in {_zahl(len(t), 'Aufruf', 'Aufrufen')} an devsven.de."
+
+    async def melder(self) -> None:
+        naechster = time.monotonic() + BERICHT
+        while True:
+            await asyncio.sleep(MELDER_TAKT)
+            self.server_melden()
+            if time.monotonic() >= naechster:
+                naechster = time.monotonic() + BERICHT
+                if text := self.bericht():
+                    melde(text)
 
     # ---------- Annahme ----------
     async def frage(self, ziel: str, key: str, roh: bytes, karte=None, art="application/json", agent="") -> tuple[int, bytes]:
@@ -142,9 +197,15 @@ class Bruecke:
         self.fehler = grund
         self.pause = min(PAUSE_MAX, self.pause * 2 or 10.0)
         self.pause_bis = time.monotonic() + self.pause
+        if not self.weg_seit:
+            self.weg_seit = time.time()
+            melde(f"devsven.de antwortet nicht ({grund}). Die Server laufen mit dem letzten Stand weiter, ich versuche es von selbst wieder.")
 
     def _gut(self) -> None:
         self.pause, self.pause_bis, self.fehler = 0.0, 0.0, ""
+        if self.weg_seit:
+            melde(f"devsven.de antwortet wieder (Ausfall {_zahl(max(1, round(time.time() - self.weg_seit)), 'Sekunde', 'Sekunden')}).")
+            self.weg_seit = 0.0
 
     async def _schicken(self, jobs: list[Job]) -> None:
         jetzt = time.monotonic()
@@ -174,10 +235,15 @@ class Bruecke:
                                    content=json.dumps({"v": 1, "bruecke": stand, "jobs": liste}, ensure_ascii=False).encode(),
                                    headers={"Content-Type": "application/json", "X-Netz-Key": jobs[0].key, "User-Agent": "Devsven_Bruecke/1"})
         if r.status_code == 403:       # falscher Schlüssel: keine Störung der Webseite
+            if time.time() - self.schluessel_t > 600:
+                self.schluessel_t = time.time()
+                melde("devsven.de lehnt den Schlüssel eines Servers ab. Auf Minecraft › Verbindung noch einmal umstellen.")
             for j in jobs:
                 j.fertig.set_result((403, b'{"ok":false,"fehler":"Schl\\u00fcssel abgelehnt."}'))
             return
         if r.status_code in (301, 302, 404):   # Webseite kennt das Bündel (noch) nicht
+            if "*" not in self.direkt:
+                melde("devsven.de kennt die gebündelte Abfrage nicht, ich reiche alles einzeln weiter.")
             self.direkt["*"] = jetzt + 600
             for j in jobs:
                 await self._einzeln(j)
@@ -190,9 +256,10 @@ class Bruecke:
         except (ValueError, KeyError, TypeError):
             return self._stoerung("Antwort nicht lesbar")
         self._gut()
+        self._namen_merken(d.get("namen"))
         if isinstance(d.get("abbruch"), str):
             self.solo["" if d["abbruch"] == "netz" else d["abbruch"]] = jetzt + 3600
-            print(f"[Brücke] Webseite bricht bei „{d['abbruch']}“ ab, wird eine Stunde einzeln gefragt.", flush=True)
+            melde(f"devsven.de bricht bei „{d['abbruch']}“ ab, das wird eine Stunde lang einzeln gefragt.")
         for i, j in enumerate(jobs):
             a = antworten.get(i)
             if not a:
@@ -214,6 +281,7 @@ class Bruecke:
             r = await self.client.post(self.basis().rstrip("/") + PFAD + f"minecraft_{j.ziel + '_' if j.ziel else ''}netz.php", content=j.roh, headers=kopf)
         if r.status_code >= 500 or r.status_code in (301, 302):
             return self._stoerung(f"Antwort {r.status_code}")
+        self._gut()
         j.fertig.set_result((r.status_code, r.content))
 
     # ---------- Anzeige ----------
@@ -234,6 +302,7 @@ def app_bauen(b: Bruecke) -> FastAPI:
         while not b.wach:
             await asyncio.sleep(0)
         b.laeuft = True
+        app.state.melder = asyncio.create_task(b.melder())
 
     @app.get("/health")
     async def _health():
@@ -271,7 +340,7 @@ def starten(basis, version, host: str = "127.0.0.1", port: int = 8791) -> Brueck
         except BaseException as exc:  # noqa: BLE001 - uvicorn beendet sich bei belegtem Port mit SystemExit
             b.fehler, b.pause_bis = f"nicht gestartet ({type(exc).__name__})", float("inf")
         b.laeuft = False
-        print(f"[Brücke] Minecraft-Brücke auf Port {port} läuft nicht mehr.", flush=True)
+        melde(f"Minecraft-Brücke auf Port {port} läuft nicht mehr.")
 
     threading.Thread(target=_lauf, daemon=True, name="mc-bruecke").start()
     return b
