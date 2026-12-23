@@ -10804,13 +10804,29 @@ def _dc_md(t) -> str:
     return _re.sub(r"([\\*_`~|>])", r"\\\1", str(t))[:80]
 
 
+def _dcm_frage(uid, name: str, mc: str, code: str) -> dict:
+    """Rückfrage mit Knopf. Ohne sie könnte jemand anderes seinen Code schicken und bekäme im Spiel deinen Rang."""
+    view = discord.ui.View(timeout=300)
+    ja = discord.ui.Button(label="Ja, verbinden", style=discord.ButtonStyle.success)
+
+    async def klick(i2):
+        if str(i2.user.id) != str(uid):  # nach einer normalen Nachricht sehen auch andere den Knopf
+            return await i2.response.send_message("Das ist nicht deine Anfrage.", ephemeral=True)
+        await i2.response.edit_message(content="Einen Moment …", view=None)
+        await i2.edit_original_response(content=await dcm_verbinden(uid, name, code))
+    ja.callback = klick
+    view.add_item(ja)
+    return {"content": f"Gehört dir das Minecraft-Konto **{_dc_md(mc)}**?\nHat dir jemand anderes diesen Code geschickt? Dann verbinde nicht, "
+                       "sonst bekommt er im Spiel deinen Rang.", "view": view}
+
+
 _dcm_prev_cmds = _dca_commands
 
 
 def _dca_commands(cl, bid: str, discord, app_commands) -> None:  # noqa: F811 - + /minecraft
     _dcm_prev_cmds(cl, bid, discord, app_commands)
-    nur = ("musik", "fragen")  # sonst stünde der Befehl bei jedem Bot einmal
-    if (_dc_bot(bid) or {}).get("rolle") in nur and any(b.get("rolle") not in nur for b in _dc_bots()):
+    # bei allen Bots außer den reinen Musik-Bots (gibt es nur solche, dann doch dort)
+    if (_dc_bot(bid) or {}).get("rolle") == "musik" and any(b.get("rolle") != "musik" for b in _dc_bots()):
         return
     tree = cl.tree
 
@@ -10821,22 +10837,85 @@ def _dca_commands(cl, bid: str, discord, app_commands) -> None:  # noqa: F811 - 
         mc, fehler = await dcm_code_name(inter.user.id, code)
         if not mc:
             return await inter.followup.send(fehler or "Diesen Code gibt es nicht.", ephemeral=True)
-        # erst fragen: sonst könnte jemand anderes seinen Code schicken und bekäme im Spiel deinen Rang
-        view = discord.ui.View(timeout=300)
-        ja = discord.ui.Button(label="Ja, verbinden", style=discord.ButtonStyle.success)
-
-        async def klick(i2):
-            await i2.response.edit_message(content="Einen Moment …", view=None)
-            await i2.edit_original_response(content=await dcm_verbinden(inter.user.id, inter.user.display_name, code))
-        ja.callback = klick
-        view.add_item(ja)
-        await inter.followup.send(f"Gehört dir das Minecraft-Konto **{_dc_md(mc)}**?\nHat dir jemand anderes diesen Code geschickt? Dann verbinde nicht, "
-                                  "sonst bekommt er im Spiel deinen Rang.", view=view, ephemeral=True)
+        await inter.followup.send(**_dcm_frage(inter.user.id, inter.user.display_name, mc, code), ephemeral=True)
 
     @tree.command(name="minecraft-trennen", description="Verbindung zu deinem Minecraft-Konto lösen")
     async def minecraft_trennen(inter):
         await inter.response.defer(ephemeral=True)
         await inter.followup.send(await dcm_trennen(inter.user.id), ephemeral=True)
+
+
+# ---------------- Befehle, die als normale Nachricht ankommen ----------------
+# In Direktnachrichten gibt es keine Slash-Befehle, und eingefügter Text wird auch auf dem Server keiner. Dann kam „/minecraft CODE“
+# als Frage an die KI an. /minecraft geht deshalb auch als Text, andere Befehle bekommen einen Hinweis.
+_dcm_text_da: dict = {}  # Nachricht schon beantwortet (mehrere Bots sehen dieselbe)
+_DCM_TEXT = _re.compile(r"^/\s*minecraft(?P<weg>\s*-\s*trennen)?(?:\s+(?P<rest>.*))?$", _re.I | _re.S)
+
+
+async def _dcm_text(msg, m) -> None:
+    uid, name = msg.author.id, msg.author.display_name
+    if m["weg"]:
+        return await msg.reply(await dcm_trennen(uid), mention_author=False)
+    code = _dcm_code(_re.sub(r"^\W*code\s*:", "", m["rest"] or "", flags=_re.I))
+    if not code:
+        return await msg.reply("Tippe im Minecraft-Netzwerk **/verbinden** und schreib dann hier **/minecraft** mit dem Code.", mention_author=False)
+    mc, fehler = await dcm_code_name(uid, code)
+    if not mc:
+        return await msg.reply(fehler or "Diesen Code gibt es nicht.", mention_author=False)
+    await msg.reply(**_dcm_frage(uid, name, mc, code), mention_author=False)
+
+
+_dcm_prev_msg = _DCA_EV["message"]
+
+
+async def _dcm_ev_message(b, cl, msg):
+    text = _re.sub(r"^(?:<@!?\d+>\s*)+", "", (getattr(msg, "content", "") or "").strip()).strip("` \n")
+    if not text.startswith("/") or msg.author.bot:
+        return await _dcm_prev_msg(b, cl, msg)
+    m = _DCM_TEXT.match(text)
+    if m:  # vor allem anderen: der Code soll nicht in den Minecraft-Chat und nicht an die KI
+        if msg.id not in _dcm_text_da:
+            _dcm_text_da[msg.id] = 1
+            while len(_dcm_text_da) > 200:
+                _dcm_text_da.pop(next(iter(_dcm_text_da)))
+            await _dcm_text(msg, m)
+        return True
+    r = await _dcm_prev_msg(b, cl, msg)
+    if r is True:
+        return r
+    b2 = _re.match(r"^/([a-zäöüß][\w-]*)", text, _re.I)
+    gemeint = msg.guild is None or cl.user in (msg.mentions or []) or str(msg.channel.id) in [str(x) for x in (b.get("frage_kanaele") or [])]
+    if b2 and gemeint and any(c.name == b2[1].lower() for c in cl.tree.get_commands()):
+        await msg.reply(f"`/{b2[1].lower()}` ist ein Befehl und keine Frage. Tippe auf dem Server **/** und wähle ihn aus der Liste aus. "
+                        "In Direktnachrichten gibt es diese Liste nicht.", mention_author=False)
+        return True
+    return r
+
+
+_DCA_EV["message"] = _dcm_ev_message
+
+
+# ---------------- Owner scheitert nie an einer Bot-Gruppe ----------------
+# Discord-Rollen werden automatisch Bot-Gruppen ohne Rechte. Ohne Kopplung mit Jarvis landete so auch der Owner bei „darf deine Gruppe nicht“.
+def _dc_ist_chef(b: dict, user) -> bool:
+    """devsven.de-Gruppe Owner (0) oder Inhaber des Discord-Servers."""
+    uid = str(getattr(user, "id", user))
+    if str((_dc_links().get(uid) or {}).get("gruppe_id", "")) == "0":
+        return True
+    g = getattr(user, "guild", None)
+    cl = (_dc_run.get(b.get("id")) or {}).get("client")
+    return any(str(getattr(x, "owner_id", "")) == uid for x in ([g] if g is not None else getattr(cl, "guilds", None) or []))
+
+
+_dcm_prev_stufe = _dc_stufe
+
+
+def _dc_stufe(b: dict, user, recht: str) -> int:  # noqa: F811 - + Owner
+    st = _dcm_prev_stufe(b, user, recht)
+    # „aktionen“ (Smart Home, Termine, Mails) bleibt Sache der Gruppen und der mit /koppeln verbundenen Besitzer
+    if recht == "aktionen" or (recht == "fragen" and not b.get("jarvis", True)) or st >= DC_RECHTE[recht][1]:
+        return st
+    return DC_RECHTE[recht][1] if _dc_ist_chef(b, user) else st
 
 
 if __name__ == "__main__":

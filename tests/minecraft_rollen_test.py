@@ -159,7 +159,7 @@ async def main():
     except ImportError:
         print("     (discord.py fehlt, Befehle nicht geprüft)")
         return
-    for typ, alle_bots, soll in (("system", ["system"], True), ("musik", ["musik", "system"], False), ("musik", ["musik"], True)):
+    for typ, alle_bots, soll in (("system", ["system"], True), ("musik", ["musik", "system"], False), ("musik", ["musik"], True), ("fragen", ["fragen", "system", "musik"], True)):
         b._dc_bots = lambda alle_bots=alle_bots: [{"id": r, "rolle": r} for r in alle_bots]
         b._dc_bot = lambda i, typ=typ: {"id": i, "rolle": typ}
         b.discord, b.app_commands = discord, app_commands
@@ -179,8 +179,8 @@ async def main():
         async def edit_message(self, **kw):
             gesendet.append(kw)
 
-    async def senden(text, **kw):
-        gesendet.append({"content": text, **kw})
+    async def senden(content, **kw):
+        gesendet.append({"content": content, **kw})
 
     async def aendern(**kw):
         gesendet.append(kw)
@@ -191,6 +191,60 @@ async def main():
     check("Gehört dir" in gesendet[-1]["content"] and [r[0] for r in rufe[n:]] == ["mc_code"], "fragt zuerst nach, verbindet noch nicht")
     await gesendet[-1]["view"].children[0].callback(inter)
     check(rufe[-1][0] == "mc_verbinden" and "Verbunden" in gesendet[-1]["content"], "nach dem Klick verbunden")
+
+
+    # ---- /minecraft als normale Nachricht (Direktnachricht, eingefügter Text) ----
+    antworten, vorher = [], []
+
+    async def alt(b_, cl_, msg):
+        vorher.append(msg.content)
+    b._dcm_prev_msg = alt
+    ich2 = NS(id=77)
+    cl2 = NS(user=ich2, tree=cl.tree)
+
+    def nachricht(i, text, dm=True, wer=7):
+        async def reply(content=None, **kw):
+            antworten.append({"content": content, **kw})
+        return NS(id=i, content=text, author=NS(id=wer, bot=False, display_name="Lena"), guild=None if dm else NS(id=1, owner_id=1), mentions=[],
+                  channel=NS(id=5), reply=reply)
+    ev = b._DCA_EV["message"]
+    bot = {"id": "support", "rolle": "fragen", "frage_kanaele": []}
+    n = len(rufe)
+    check(await ev(bot, cl2, nachricht(1, "/minecraft ABCD-2345")) is True and "Gehört dir" in antworten[-1]["content"], "Direktnachricht /minecraft CODE: Rückfrage statt KI")
+    knopf = antworten[-1]["view"].children[0]
+    sagt = []
+
+    async def sag(t, **kw):
+        sagt.append(t)
+    await knopf.callback(NS(user=NS(id=8), response=NS(send_message=sag)))
+    check(sagt and [r[0] for r in rufe[n:]] == ["mc_code"], "fremde Person kann den Knopf nicht drücken")
+    await knopf.callback(NS(user=NS(id=7), response=Antwort(), edit_original_response=aendern))
+    check(rufe[-1][0] == "mc_verbinden" and rufe[-1][1]["code"] == "ABCD2345", "eigener Klick verbindet")
+    for i, (text, code) in enumerate((("`/minecraft abcd-2345`", "ABCD2345"), ("/minecraft code: ABCD-2345", "ABCD2345"), ("<@77> /minecraft ABCD2345", "ABCD2345"))):
+        await ev(bot, cl2, nachricht(10 + i, text, dm=False))
+        check(rufe[-1] == ("mc_code", {"code": code, "discord_id": "7"}), f"erkannt: {text}")
+    n = len(antworten)
+    check(await ev(bot, cl2, nachricht(12, "/minecraft ABCD2345", dm=False)) is True and len(antworten) == n, "zweiter Bot antwortet nicht doppelt")
+    await ev(bot, cl2, nachricht(20, "/minecraft"))
+    check("/verbinden" in antworten[-1]["content"], "ohne Code: Anleitung")
+    await ev(bot, cl2, nachricht(21, "/minecraft-trennen"))
+    check("Getrennt" in antworten[-1]["content"], "trennen als Nachricht")
+    check(vorher == [], "nichts davon geht an KI oder Minecraft-Chat")
+    check(await ev(bot, cl2, nachricht(22, "/geburtstag 24.12")) is True and "keine Frage" in antworten[-1]["content"], "anderer Befehl als Text: Hinweis")
+    n = len(antworten)
+    check(await ev(bot, cl2, nachricht(23, "Wie geht /minecraft?")) is None and await ev(bot, cl2, nachricht(24, "/geburtstag 1.1", dm=False)) is None and len(antworten) == n,
+          "echte Fragen und fremde Unterhaltungen bleiben unberührt")
+
+    # ---- Owner und Bot-Gruppen ----
+    leer = {"id": "x", "jarvis": True, "standard_gruppe": "o", "gruppen": [{"id": "o", "name": "Owner", "rechte": {}, "discord_rollen": ["6"]}]}
+    b._dc_run["x"] = {"client": NS(guilds=[NS(id=1, owner_id=7)])}
+    b._kv_set("discord_dsv_links", [{"discord_id": "9", "gruppe_id": "0"}, {"discord_id": "10", "gruppe_id": "5"}, {"discord_id": "11"}])
+    srv = NS(id=1, owner_id=7)
+    wer = {i: NS(id=i, guild=srv, roles=[mod]) for i in (7, 9, 10, 11)}
+    check([b._dc_stufe(leer, wer[i], "fragen") for i in (7, 9, 10, 11)] == [1, 1, 0, 0], "Server-Inhaber und devsven-Owner dürfen fragen, andere nicht")
+    check(b._dc_stufe(leer, NS(id=7), "fragen") == 1 and b._dc_stufe(leer, wer[9], "verwalten") == 2, "auch in der Direktnachricht, alle Stufen")
+    check(b._dc_stufe(leer, wer[7], "aktionen") == 0, "Smart Home und Mails bleiben extra")
+    check(b._dc_stufe(dict(leer, jarvis=False), wer[7], "fragen") == 0, "KI aus bleibt aus")
 
 
 asyncio.run(main())
