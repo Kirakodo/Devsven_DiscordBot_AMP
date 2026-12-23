@@ -434,10 +434,8 @@ _mld: dict = {"ist": {}, "kandidat": {}}
 
 
 def _melder_stand() -> dict:
-    """Name -> (geht, Grund), nur was schon einmal geprüft wurde"""
+    """Name -> (geht, Grund), nur was schon einmal geprüft wurde. devsven.de meldet der Abgleich selbst."""
     o = {}
-    if _dsv_sys() and _dc_sync.get("ok") is not None:
-        o["devsven.de"] = (bool(_dc_sync["ok"]), str(_dc_sync.get("fehler") or ""))
     if _jv_conf()["url"] and _jv["t"]:
         o["Jarvis"] = (bool(_jv["online"]), str(_jv["fehler"] or ""))
     for b in _dc_bots():
@@ -477,7 +475,46 @@ async def _melder_loop() -> None:
 
 
 # ---------------- AMP-Konsole ----------------
-KONSOLE_HILFE = ("Befehle: status · bots · start NAME · stop NAME · neustart NAME · schluessel · jarvis ADRESSE · update · hilfe · stop")
+KONSOLE_BEFEHLE = (("status", "Überblick über alles"), ("bots", "alle Bots mit Zustand"), ("start NAME", "Bot starten"), ("stop NAME", "Bot anhalten"),
+                   ("neustart NAME", "Bot neu starten"), ("schluessel", "Schlüssel für Jarvis anzeigen"), ("jarvis ADRESSE", "Adresse von Jarvis ändern"),
+                   ("update", "neue Version holen"), ("stop", "Bot-Server beenden"))
+
+
+def _tafel(titel: str, zeilen) -> str:
+    """Überschrift und Zeilen (Name, Wert) mit gerader zweiter Spalte"""
+    zeilen = [(str(n), str(w)) for n, w in zeilen]
+    breit = max((len(n) for n, _ in zeilen), default=0) + 2
+    return "\n".join([f"──── {titel} " + "─" * max(4, 50 - len(titel)), *[f"  {n:<{breit}}{w}".rstrip() for n, w in zeilen], "─" * 56])
+
+
+def _mcb_text() -> str:
+    m = _mcb_stand()
+    if not m:
+        return "ausgeschaltet" if DCB_MC_PORT <= 0 else "läuft nicht"
+    if not m["laeuft"]:
+        return f"läuft nicht: {m['fehler'] or 'ohne Grund'}"
+    if m["fehler"]:
+        return f"läuft, aber devsven.de antwortet nicht ({m['fehler']})"
+    return "läuft, " + (f"{m['server']} Server, je Minute {m['abfragen_min']:g} Abfragen in {m['aufrufe_min']:g} Aufrufen" if m["server"] else "noch kein Minecraft-Server verbunden")
+
+
+def _status_tafel() -> str:
+    s = dcb_status()
+    j, d = s["jarvis"], s["devsven"]
+    an = sum(b["status"] == "online" for b in s["bots"])
+    wart = f", {j['warteschlange']} Einträge warten" if j["warteschlange"] else ""
+    return _tafel(f"Discord-Bot-Server {s['version']}", [
+        ("Bots", f"{an} von {len(s['bots'])} online" + (f", {s['spielt']} mit Musik" if s["spielt"] else "")),
+        ("Jarvis", (f"{'online' if j['online'] else 'nicht erreichbar'} ({j['url']})" if j["url"] else "keine Adresse") + wart),
+        ("devsven.de", "verbunden" if d["ok"] else (d["fehler"] or "nicht verbunden")),
+        ("KI", ", ".join(c["anbieter"] or "?" for c in s["ki"]) or "nur über Jarvis"),
+        ("Minecraft-Brücke", _mcb_text())])
+
+
+def _bots_tafel() -> str:
+    bots = dcb_status()["bots"]
+    return _tafel("Bots", [(b["name"], " · ".join(x for x in (b["status"], f"{b['server']} Server", b["typ"], b["fehler"]) if x)) for b in bots]
+                  or [("Noch keine Bots", "Umzug in Jarvis starten")])
 
 
 async def _konsole(zeile: str) -> None:
@@ -487,21 +524,11 @@ async def _konsole(zeile: str) -> None:
     if not cmd:
         return
     if cmd in ("hilfe", "help", "?"):
-        print(KONSOLE_HILFE, flush=True)
+        print(_tafel("Befehle", KONSOLE_BEFEHLE), flush=True)
     elif cmd == "status":
-        s = dcb_status()
-        print(f"Version {s['version']} | Bots: {len(s['bots'])} ({sum(b['status'] == 'online' for b in s['bots'])} online) | spielt: {s['spielt']}"
-              f" | Jarvis: {'online' if s['jarvis']['online'] else 'nicht erreichbar'} ({s['jarvis']['url'] or 'keine Adresse'})"
-              f" | devsven: {'ok' if s['devsven']['ok'] else (s['devsven']['fehler'] or 'nicht verbunden')}"
-              f" | KI: {', '.join(c['anbieter'] or '?' for c in s['ki']) or 'nur über Jarvis'}"
-              f" | Warteschlange an Jarvis: {s['jarvis']['warteschlange']}", flush=True)
-        m = _mcb_stand()
-        if m:
-            print(f"Minecraft-Brücke: {'läuft' if m['laeuft'] else 'läuft nicht'} auf Port {m['port']} | Server: {m['server']} | {m['abfragen_min']} Abfragen/Min."
-                  f" in {m['aufrufe_min']} Aufrufen/Min. an devsven.de{' | ' + m['fehler'] if m['fehler'] else ''}", flush=True)
+        print(_status_tafel(), flush=True)
     elif cmd == "bots":
-        for b in dcb_status()["bots"] or [{"name": "(noch keine Bots – Umzug in Jarvis starten)", "typ": "", "status": "", "server": 0, "fehler": ""}]:
-            print(f"  {b['name']} [{b['typ']}] {b['status']} · {b['server']} Server {b['fehler']}".rstrip(), flush=True)
+        print(_bots_tafel(), flush=True)
     elif cmd in ("start", "neustart", "stop") and rest:
         b = _dc_bot(rest)
         if not b:
@@ -531,7 +558,7 @@ async def _konsole(zeile: str) -> None:
         print("Bot-Server wird beendet ...", flush=True)
         _dcb_beenden(0)
     else:
-        print(f"Unbekannt: {t}. {KONSOLE_HILFE}", flush=True)
+        print(f"Den Befehl „{t}“ gibt es nicht. „hilfe“ zeigt alle Befehle.", flush=True)
 
 
 def _konsole_lesen(loop) -> None:
@@ -643,16 +670,21 @@ def main() -> None:
     _server_ref["srv"] = srv
     _bot_key()
     gen = not len(_env("DCB_KEY", "").strip()) >= 16
-    print(f"Version {bot_version()} | Bots: {len(_dc_bots())} | Jarvis: {_jv_conf()['url'] or 'noch nicht verbunden'}", flush=True)
-    if gen:
-        print("Schlüssel für Jarvis: in der Konsole „schluessel“ eingeben (oder in AMP unter Bot-Server → Schlüssel selbst festlegen).", flush=True)
 
     async def _bereit():
         while not srv.started:
             await asyncio.sleep(0.2)
         _server_ref["basis"] = f"{proto}://{_adressen()[0]}:{DCB_PORT}"
         print(f"Discord-Bot-Server bereit: {', '.join(f'{proto}://{a}:{DCB_PORT}' for a in _adressen())}", flush=True)
-        print(KONSOLE_HILFE, flush=True)
+        for _ in range(20):   # die Brücke startet nebenher
+            if DCB_MC_PORT <= 0 or not _mcb["b"] or _mcb["b"].laeuft or _mcb["b"].fehler:
+                break
+            await asyncio.sleep(0.2)
+        zeilen = [("Bots", f"{len(_dc_bots())} eingerichtet, starten jetzt" if _dc_bots() else "noch keine, Umzug in Jarvis starten"), ("Jarvis", _jv_conf()["url"] or "noch nicht verbunden"),
+                  ("Minecraft-Brücke", _mcb_text())]
+        if gen and not _jv_conf()["url"]:
+            zeilen.append(("Schlüssel", "„schluessel“ zeigt den Schlüssel für Jarvis"))
+        print(_tafel(f"Discord-Bot-Server {bot_version()}", [*zeilen, ("Befehle", "„hilfe“ zeigt alle Befehle")]), flush=True)
 
     async def _run():
         asyncio.get_running_loop().create_task(_bereit())

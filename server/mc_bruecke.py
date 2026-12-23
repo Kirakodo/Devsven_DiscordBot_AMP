@@ -118,9 +118,7 @@ class Bruecke:
             return ""
         return f"Letzte 5 Min.: {_zahl(len(self.da), 'Server', 'Server')}, {_zahl(sum(t), 'Abfrage', 'Abfragen')} in {_zahl(len(t), 'Aufruf', 'Aufrufen')} an devsven.de."
 
-    async def melder(self, port: int) -> None:
-        await asyncio.sleep(2)     # ist der Port belegt, endet der Dienst vorher
-        melde(f"Minecraft-Brücke läuft auf Port {port} und wartet auf die Minecraft-Server.")
+    async def melder(self) -> None:
         naechster = time.monotonic() + BERICHT
         while True:
             await asyncio.sleep(MELDER_TAKT)
@@ -295,7 +293,7 @@ class Bruecke:
                 "fehler": self.fehler if time.monotonic() < self.pause_bis else ""}
 
 
-def app_bauen(b: Bruecke, port: int = 0) -> FastAPI:
+def app_bauen(b: Bruecke) -> FastAPI:
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.on_event("startup")
@@ -304,7 +302,7 @@ def app_bauen(b: Bruecke, port: int = 0) -> FastAPI:
         while not b.wach:
             await asyncio.sleep(0)
         b.laeuft = True
-        app.state.melder = asyncio.create_task(b.melder(port))
+        app.state.melder = asyncio.create_task(b.melder())
 
     @app.get("/health")
     async def _health():
@@ -338,7 +336,7 @@ def starten(basis, version, host: str = "127.0.0.1", port: int = 8791) -> Brueck
 
     def _lauf():
         try:
-            uvicorn.Server(uvicorn.Config(app_bauen(b, port), host=host, port=port, log_level="error", access_log=False, timeout_graceful_shutdown=2)).run()
+            uvicorn.Server(uvicorn.Config(app_bauen(b), host=host, port=port, log_level="error", access_log=False, timeout_graceful_shutdown=2)).run()
         except BaseException as exc:  # noqa: BLE001 - uvicorn beendet sich bei belegtem Port mit SystemExit
             b.fehler, b.pause_bis = f"nicht gestartet ({type(exc).__name__})", float("inf")
         b.laeuft = False
