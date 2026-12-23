@@ -24,6 +24,8 @@ async def _dc_dsv(aktion: str, **kw) -> dict:
         d = _dcb_direkt()
         if d:
             kw.setdefault("direkt", d)
+        if _mcb_stand():
+            kw.setdefault("mc_bruecke", _mcb_stand())
     return await _dc_dsv_jarvis(aktion, **kw)
 
 
@@ -107,7 +109,7 @@ def dcb_status() -> dict:
                        "warteschlange": len(_kv_get("jarvis_warteschlange", []) or [])},
             "devsven": {"verbunden": bool(_dsv_sys()), "ok": _dc_sync.get("ok"), "fehler": _dc_sync.get("fehler"), "t": _dc_sync.get("t")},
             "ki": [{"anbieter": c.get("provider"), "modell": c.get("model")} for c in _ki_confs()],
-            "spotify": _sp_ready(), "update": _upd}
+            "spotify": _sp_ready(), "update": _upd, "mc_bruecke": _mcb_stand()}
 
 
 @app.get("/")
@@ -400,6 +402,32 @@ async def _upd_loop() -> None:
         await asyncio.sleep(1800)
 
 
+# ---------------- Brücke Minecraft → devsven.de (23.12.2026, server/mc_bruecke.py) ----------------
+# Die Minecraft-Server auf diesem Rechner fragen http://127.0.0.1:8791 statt der Webseite. Zur Webseite geht alle paar Sekunden EIN Aufruf.
+DCB_MC_PORT = int(_env("DCB_MC_PORT", "8791") or 8791)
+_mcb: dict = {"b": None}
+
+
+def _mcb_basis() -> str:
+    x = _dsv_sys()
+    return (_re.sub(r"/_scripts/.*$", "", _sys_http_url(x["url"]).rstrip("/")) if x else "") or "https://devsven.de"
+
+
+def _mcb_start() -> None:
+    if DCB_MC_PORT <= 0:
+        return
+    try:
+        import mc_bruecke  # noqa: PLC0415
+        _mcb["b"] = mc_bruecke.starten(_mcb_basis, bot_version, port=DCB_MC_PORT)
+    except Exception as exc:  # noqa: BLE001 - die Bots laufen auch ohne Brücke
+        event(f"Minecraft-Brücke nicht gestartet: {exc}")
+
+
+def _mcb_stand() -> dict | None:
+    b = _mcb["b"]
+    return {"port": DCB_MC_PORT, "laeuft": b.laeuft, **b.stand()} if b else None
+
+
 # ---------------- AMP-Konsole ----------------
 KONSOLE_HILFE = ("Befehle: status · bots · start NAME · stop NAME · neustart NAME · schluessel · jarvis ADRESSE · update · hilfe · stop")
 
@@ -419,6 +447,10 @@ async def _konsole(zeile: str) -> None:
               f" | devsven: {'ok' if s['devsven']['ok'] else (s['devsven']['fehler'] or 'nicht verbunden')}"
               f" | KI: {', '.join(c['anbieter'] or '?' for c in s['ki']) or 'nur über Jarvis'}"
               f" | Warteschlange an Jarvis: {s['jarvis']['warteschlange']}", flush=True)
+        m = _mcb_stand()
+        if m:
+            print(f"Minecraft-Brücke: {'läuft' if m['laeuft'] else 'läuft nicht'} auf Port {m['port']} | Server: {m['server']} | {m['abfragen_min']} Abfragen/Min."
+                  f" in {m['aufrufe_min']} Aufrufen/Min. an devsven.de{' | ' + m['fehler'] if m['fehler'] else ''}", flush=True)
     elif cmd == "bots":
         for b in dcb_status()["bots"] or [{"name": "(noch keine Bots – Umzug in Jarvis starten)", "typ": "", "status": "", "server": 0, "fehler": ""}]:
             print(f"  {b['name']} [{b['typ']}] {b['status']} · {b['server']} Server {b['fehler']}".rstrip(), flush=True)
@@ -506,6 +538,7 @@ async def _dcb_startup() -> None:
     asyncio.create_task(_jv_loop())
     asyncio.create_task(_upd_loop())
     asyncio.create_task(_vtags_refresh())
+    _mcb_start()
     if _sys.stdin and not _sys.stdin.isatty() and os.environ.get("DCB_KONSOLE", "1") == "1":
         threading.Thread(target=_konsole_lesen, args=(asyncio.get_running_loop(),), daemon=True).start()
 
