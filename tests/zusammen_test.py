@@ -1,5 +1,5 @@
-"""Jarvis und Bot-Server zusammen (echter Code von beiden, ohne Netz): verbinden, umziehen, Fenster/Werkzeug/Sprache in Jarvis
-landen beim Bot-Server, der Bot-Server fragt Jarvis über die Brücke (voller Jarvis, Push, Gedächtnis), Jarvis aus → Bot-Server
+"""Jarvis und Botserver zusammen (echter Code von beiden, ohne Netz): verbinden, umziehen, Fenster/Werkzeug/Sprache in Jarvis
+landen beim Botserver, der Botserver fragt Jarvis über die Brücke (voller Jarvis, Push, Gedächtnis), Jarvis aus → Botserver
 arbeitet weiter, zurückholen.
 Braucht einen Jarvis-Checkout: ../Jarvis_AMP neben diesem Repo oder JARVIS_REPO=<Pfad>. Ohne Checkout wird der Test übersprungen.
 Aufruf: python tests/zusammen_test.py
@@ -21,8 +21,8 @@ JV = Path(os.environ.get("JARVIS_REPO") or ROOT.parent / "Jarvis_AMP")
 if not (JV / "server" / "hud" / "hud_server.py").exists():
     print("Übersprungen: kein Jarvis-Checkout (JARVIS_REPO setzen)")
     sys.exit(0)
-if "def _dc_extern" not in (JV / "server" / "hud" / "hud_server.py").read_text(encoding="utf-8").split("# Bot-Server für die Discord-Bots", 1)[-1]:
-    print("Übersprungen: dieser Jarvis-Stand kennt den Bot-Server noch nicht")
+if "def _dc_extern" not in (JV / "server" / "hud" / "hud_server.py").read_text(encoding="utf-8").split("# Botserver für die Discord-Bots", 1)[-1]:
+    print("Übersprungen: dieser Jarvis-Stand kennt den Botserver noch nicht")
     sys.exit(0)
 tmp = Path(tempfile.mkdtemp(prefix="dcb-jv-"))
 (tmp / "jv").mkdir()
@@ -54,7 +54,7 @@ TOKEN = "MTIzNDU2Nzg5MDEyMzQ1Njc4" + "." + "GaBcDe" + "." + "abcdefghijklmnopqrs
 JARVIS_AN = {"an": True}
 
 
-# Jarvis → Bot-Server
+# Jarvis → Botserver
 async def jv_req(method, path, body=None, params=None, timeout=30.0, conf=None):
     c = conf or jv._dcs_conf()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=bs.app, client=("10.1.1.1", 4000)), base_url="https://bs") as hc:
@@ -64,7 +64,7 @@ async def jv_req(method, path, body=None, params=None, timeout=30.0, conf=None):
 jv._dcs_req = jv_req
 
 
-# Bot-Server → Jarvis (Brücke)
+# Botserver → Jarvis (Brücke)
 async def bs_call(art, timeout=30.0, **kw):
     if not JARVIS_AN["an"]:
         bs._jv.update(online=False, fehler="aus")
@@ -90,7 +90,7 @@ async def main():
     jv._kv_set("discord_besitzer", [{"id": "42", "name": "Sven"}])
     jv._dca_set("b1", "willkommen", {"an": True, "kanal": "willkommen", "text": "Hallo {user}"})
 
-    # Bot-Server startet keine echten Bots
+    # Botserver startet keine echten Bots
     gestartet = []
 
     async def bs_start(bid):
@@ -105,32 +105,32 @@ async def main():
 
     # Verbinden + Umziehen über das Fenster
     r = (await c.post("/j/discord/server", json={"aktion": "verbinden", "url": "bots.example:8790", "schluessel": bs._bot_key()})).json()
-    check(r.get("ok"), f"Jarvis verbindet den Bot-Server: {r.get('meldung') or r.get('fehler')}")
+    check(r.get("ok"), f"Jarvis verbindet den Botserver: {r.get('meldung') or r.get('fehler')}")
     r = (await c.post("/j/discord/server", json={"aktion": "umziehen"})).json()
     await asyncio.sleep(0.1)
-    check(r.get("ok") and jv._dc_extern() and gestartet == ["b1"], f"Umgezogen, Bot läuft auf dem Bot-Server: {r.get('meldung') or r.get('fehler')}")
-    check(bs._dc_bot("b1")["token"] == TOKEN and bs._dsv_sys()["password"] == "dsv", "Token + devsven-Zugang auf dem Bot-Server")
+    check(r.get("ok") and jv._dc_extern() and gestartet == ["b1"], f"Umgezogen, Bot läuft auf dem Botserver: {r.get('meldung') or r.get('fehler')}")
+    check(bs._dc_bot("b1")["token"] == TOKEN and bs._dsv_sys()["password"] == "dsv", "Token + devsven-Zugang auf dem Botserver")
     check(bs._dca_cfg(bs._dc_bot("b1"))["willkommen"]["an"] and bs._kv_get("discord_besitzer")[0]["id"] == "42", "Automatik + Besitzer mit umgezogen")
-    check(bs._secrets_load()["jarvis"]["url"] == f"https://10.1.1.1:{jv.PORT}", "Bot-Server kennt Jarvis' Adresse")
+    check(bs._secrets_load()["jarvis"]["url"] == f"https://10.1.1.1:{jv.PORT}", "Botserver kennt Jarvis' Adresse")
 
-    # Fenster in Jarvis zeigt den Bot-Server
+    # Fenster in Jarvis zeigt den Botserver
     g = (await c.get("/j/discord")).json()
-    check(g["bots"][0]["name"] == "DJ Jarvis" and g["bots"][0]["status"] == "online" and g["botserver"]["extern"], "Fenster: Bot vom Bot-Server, online")
+    check(g["bots"][0]["name"] == "DJ Jarvis" and g["bots"][0]["status"] == "online" and g["botserver"]["extern"], "Fenster: Bot vom Botserver, online")
     r = (await c.post("/j/discord", json={"aktion": "speichern", "id": "b1", "werte": {"name": "DJ Sven"}})).json()
-    check(bs._dc_bot("b1")["name"] == "DJ Sven", f"Ändern im Jarvis-Fenster ändert den Bot auf dem Bot-Server: {r.get('meldung') or r.get('fehler')}")
+    check(bs._dc_bot("b1")["name"] == "DJ Sven", f"Ändern im Jarvis-Fenster ändert den Bot auf dem Botserver: {r.get('meldung') or r.get('fehler')}")
     a = (await c.get("/j/discord/auto", params={"bot": "b1"})).json()
-    check(a.get("auto", {}).get("willkommen", {}).get("an") is True and a.get("form"), f"Automatik-Reiter kommt vom Bot-Server: {str(a)[:200]}")
+    check(a.get("auto", {}).get("willkommen", {}).get("an") is True and a.get("form"), f"Automatik-Reiter kommt vom Botserver: {str(a)[:200]}")
 
     # Werkzeug + Sprache in Jarvis
     r = await jv.tool_run("discord_bots", {}, ctx)
-    check("DJ Sven" in str(r), f"Werkzeug discord_bots läuft auf dem Bot-Server: {str(r)[:120]}")
+    check("DJ Sven" in str(r), f"Werkzeug discord_bots läuft auf dem Botserver: {str(r)[:120]}")
     nl = jv.dc_nl("Discord Willkommen aus")
     r = await jv.tool_run(nl["tool"][0], nl["tool"][1], ctx)
     check(r.get("_needs_ok"), "Ändern per Sprache: Jarvis fragt vorher")
     r = await jv.tool_run(nl["tool"][0], nl["tool"][1], ctx, confirmed=True)
-    check(not bs._dca_cfg(bs._dc_bot("b1"))["willkommen"]["an"], f"Nach Ja: auf dem Bot-Server aus ({r.get('meldung') or r.get('fehler')})")
+    check(not bs._dca_cfg(bs._dc_bot("b1"))["willkommen"]["an"], f"Nach Ja: auf dem Botserver aus ({r.get('meldung') or r.get('fehler')})")
 
-    # Bot-Server fragt Jarvis
+    # Botserver fragt Jarvis
     seen_wer = []
     async def assist(text, hist, dev="", ua="", wer=""):
         seen_wer.append(wer)
@@ -178,8 +178,8 @@ async def main():
     jv.dc_start = jv_start
     r = (await c.post("/j/discord/server", json={"aktion": "zurueckholen"})).json()
     check(r.get("ok") and not jv._dc_extern() and jv._dc_bots()[0]["name"] == "DJ Sven" and jv_started == ["b1"], f"Zurückgeholt: {r.get('meldung') or r.get('fehler')}")
-    check(not bs._dc_run and not bs._dc_bot("b1")["autostart"], "Auf dem Bot-Server aus (nicht doppelt)")
-    check(not jv._dca_cfg(jv._dc_bot("b1"))["willkommen"]["an"], "Änderungen vom Bot-Server sind wieder in Jarvis")
+    check(not bs._dc_run and not bs._dc_bot("b1")["autostart"], "Auf dem Botserver aus (nicht doppelt)")
+    check(not jv._dca_cfg(jv._dc_bot("b1"))["willkommen"]["an"], "Änderungen vom Botserver sind wieder in Jarvis")
 
     await c.aclose()
     print()

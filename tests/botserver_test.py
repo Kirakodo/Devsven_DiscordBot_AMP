@@ -1,4 +1,4 @@
-"""Bot-Server selbst: Schlüssel, Umzug aus Jarvis und zurück, Werkzeuge für Jarvis, Brücke (Jarvis an/aus: KI, voller Jarvis,
+"""Botserver selbst: Schlüssel, Umzug aus Jarvis und zurück, Werkzeuge für Jarvis, Brücke (Jarvis an/aus: KI, voller Jarvis,
 Push/Gedächtnis in der Warteschlange), App-Alarme, Konsole, Selbst-Update-Anfrage. Kein Netz nötig.
 Aufruf: python tests/botserver_test.py
 """
@@ -61,7 +61,7 @@ async def main():
     r = await c.get("/api/status", headers={"Authorization": "Basic " + base64.b64encode(f"x:{key}".encode()).decode()})
     check(r.status_code == 200 and r.json().get("ok"), "Browser-Anmeldung mit Schlüssel als Passwort")
     r = await c.get("/", headers=H)
-    check(r.status_code == 200 and "Discord-Bot-Server" in r.text, "Startseite")
+    check(r.status_code == 200 and "Devsven Botserver" in r.text, "Startseite")
 
     # Umzug aus Jarvis
     started = []
@@ -105,7 +105,7 @@ async def main():
     r = (await c.post("/api/werkzeug", json={"name": "discord_bots", "args": {}, "ctx": {"dev": "t"}}, headers=H)).json()
     check("DJ Jarvis" in str(r.get("ergebnis")), f"Werkzeug läuft hier: {str(r)[:120]}")
     r = (await c.post("/api/werkzeug", json={"name": "gibtsnicht", "args": {}}, headers=H)).json()
-    check("gibt es auf dem Bot-Server nicht" in (r.get("fehler") or ""), "Unbekanntes Werkzeug")
+    check("gibt es auf dem Botserver nicht" in (r.get("fehler") or ""), "Unbekanntes Werkzeug")
 
     # Brücke: Jarvis an
     calls = []
@@ -122,7 +122,7 @@ async def main():
     a = await b.ai_chat([{"role": "user", "content": "Hi"}], 100, 0.5)
     check(a["text"] == "von Jarvis-KI", "KI über Jarvis, wenn Jarvis an ist")
     r = await b._ha_assist_run("Licht an", [{"role": "user", "content": "Licht an"}], dev="discord", wer="42")
-    check(calls[-1][1].get("wer") == "42", "Bot-Server schickt mit, wer fragt (Rückfragen nur für diese Person)")
+    check(calls[-1][1].get("wer") == "42", "Botserver schickt mit, wer fragt (Rückfragen nur für diese Person)")
     check(r["text"] == "voller Jarvis: Licht an", "Besitzer bekommen den vollen Jarvis")
     b.push_app("Neues Ticket", "Discord · Support", kind="discord")
     b.fact_add("Bot ist auf Server X", "fakt", "Discord", "discord:b1:1", "ok", unique_ref=True)
@@ -238,7 +238,7 @@ async def main():
     check(_re.match(rx.replace("(?<", "(?P<"), "Discord-Bot-Server bereit: https://1.2.3.4:8790"), "Bereit-Meldung passt zur AMP-Regel")
     check("App.ExitString=stop" in kvp and "App.HasWriteableConsole=True" in kvp, "Stopp über Konsole")
 
-    # devsven.de sieht beim Abgleich, dass der Bot-Server die Bots betreibt
+    # devsven.de sieht beim Abgleich, dass der Botserver die Bots betreibt
     gesendet = []
 
     async def _fake_dsv(aktion, **kw):
@@ -254,7 +254,7 @@ async def main():
     b._dc_dsv_jarvis = alt
     kw = gesendet[0][1] if gesendet else {}
     check(gesendet and gesendet[0][0] == "sync" and kw.get("quelle") == "botserver" and kw.get("version") == b.bot_version()
-          and kw.get("jarvis", {}).get("online") is False, f"Abgleich meldet Bot-Server + Jarvis-Zustand: {kw.get('quelle')}, {kw.get('jarvis')}")
+          and kw.get("jarvis", {}).get("online") is False, f"Abgleich meldet Botserver + Jarvis-Zustand: {kw.get('quelle')}, {kw.get('jarvis')}")
     gesendet.clear()
 
     # YouTube-Cookies von Jarvis (auch nach Neuaufsetzen), Kopie bleibt bei Ausfall
@@ -293,11 +293,11 @@ async def main():
     ck.unlink(missing_ok=True)
     await eine_runde()
     check(ck.exists() and ck.read_text(encoding="utf-8") == CK and b._kv_get("yt_hash") == "h1" and pings[0][1]["status"].get("yt") is not None,
-          "Bot-Server ohne Cookies holt sie beim Ping von Jarvis und meldet seinen YouTube-Stand")
+          "Botserver ohne Cookies holt sie beim Ping von Jarvis und meldet seinen YouTube-Stand")
     pings.clear()
     await eine_runde()
     check(pings[0][1].get("yt_hash") == "h1", "nächster Ping schickt den Stand mit (keine Cookies nochmal)")
-    check(ck.exists(), "Jarvis aus: Cookies bleiben auf dem Bot-Server")
+    check(ck.exists(), "Jarvis aus: Cookies bleiben auf dem Botserver")
     b._yt_cookies_schreiben("kaputt", "x")
     check(ck.read_text(encoding="utf-8") == CK, "kaputte Cookies werden nicht übernommen")
 

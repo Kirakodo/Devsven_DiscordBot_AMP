@@ -24,7 +24,7 @@ jobs:
           cp server/botserver.py /tmp/vorher.py
           python tools/aus_jarvis_holen.py
           diff -q /tmp/vorher.py server/botserver.py || { echo "server/botserver.py neu bauen: python tools/aus_jarvis_holen.py"; exit 1; }
-      - name: Bot-Server (Schlüssel, Umzug, Werkzeuge, Brücke, Konsole, Update, AMP-Vorlage)
+      - name: Botserver (Schlüssel, Umzug, Werkzeuge, Brücke, Konsole, Update, AMP-Vorlage)
         run: python tests/botserver_test.py
       - name: Discord-Bots wie in Jarvis (Musik, Spotify, Fragen, Rechte, devsven, Sprache)
         env:
@@ -48,7 +48,7 @@ jobs:
         env:
           JARVIS_HTML: jarvis/server/hud/index.html
         run: python tests/discord_regeln_test.py
-      - name: Jarvis und Bot-Server zusammen
+      - name: Jarvis und Botserver zusammen
         env:
           JARVIS_REPO: jarvis
         run: python tests/zusammen_test.py

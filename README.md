@@ -1,6 +1,6 @@
-<p align="center"><img src="assets/banner.png" alt="Devsven Discord-Bots" width="100%"></p>
+<p align="center"><img src="assets/banner.png" alt="Devsven Botserver" width="100%"></p>
 
-# Devsven Discord-Bots (eigener AMP-Server)
+# Devsven Botserver (eigener AMP-Server)
 
 Die Discord-Bots aus [Jarvis](https://github.com/Kirakodo/Jarvis_AMP) als eigene AMP-Instanz.
 Die Bots bleiben an, auch wenn Jarvis aus ist. Steuern geht weiter über Jarvis (Fenster, Sprache)
@@ -9,22 +9,22 @@ und über devsven.de (Inhalte → Discord-Bots).
 ## Einrichten
 
 1. AMP: **Configuration → Instance Deployment → Configuration Repositories** `Kirakodo/Devsven_DiscordBot_AMP:main` eintragen, **Fetch**.
-2. Instanz **Devsven Discord-Bots** anlegen.
+2. Instanz **Devsven Botserver** anlegen.
 3. **Update**, dann **Start**. Fertig, wenn in der Konsole `Discord-Bot-Server bereit: https://…` steht.
 4. Port **8790** (TCP) für Jarvis erreichbar machen (gleicher Server: nichts zu tun).
 5. In der AMP-Konsole `schluessel` eingeben und den Schlüssel kopieren.
-6. In Jarvis: **Discord-Bots → Reiter Bot-Server** → Adresse (`https://IP:8790`) und Schlüssel eintragen → **Verbinden**.
+6. In Jarvis: **Discord-Bots → Reiter Botserver** → Adresse (`https://IP:8790`) und Schlüssel eintragen → **Verbinden**.
 7. **Umziehen** (zweimal tippen). Jarvis schickt Bots, Tokens, Spotify, devsven-Zugang und KI-Einstellungen hinüber und stoppt die Bots bei sich.
 
-Auf devsven.de ist nichts hochzuladen: der Bot-Server gleicht die Seite selbst ab (gleicher Schlüssel wie vorher).
+Auf devsven.de ist nichts hochzuladen: der Botserver gleicht die Seite selbst ab (gleicher Schlüssel wie vorher).
 
 ## Was läuft wo
 
 | | Jarvis an | Jarvis aus |
 |---|---|---|
-| Musik, Automatik, Moderation, Tickets … | Bot-Server | Bot-Server |
-| devsven.de (Bots einstellen, Abspielen) | Bot-Server | Bot-Server |
-| Fragen an die Bots | Jarvis (voller Jarvis für Besitzer) | eigene KI des Bot-Servers |
+| Musik, Automatik, Moderation, Tickets … | Botserver | Botserver |
+| devsven.de (Bots einstellen, Abspielen) | Botserver | Botserver |
+| Fragen an die Bots | Jarvis (voller Jarvis für Besitzer) | eigene KI des Botservers |
 | Pushes, Gelerntes ins Gehirn | sofort an Jarvis | gesammelt, kommt nach |
 
 ## Tickets
@@ -37,7 +37,7 @@ Für den Verlauf muss im Discord Developer Portal der **Message Content Intent**
 
 ## Minecraft-Brücke
 
-Die Devsven-Plugins der Minecraft-Server auf demselben Rechner fragen `http://127.0.0.1:8791` statt der Webseite. Der Bot-Server sammelt
+Die Devsven-Plugins der Minecraft-Server auf demselben Rechner fragen `http://127.0.0.1:8791` statt der Webseite. Der Botserver sammelt
 die Abfragen einige Sekunden und schickt sie als einen Aufruf an devsven.de. Ist die Webseite nicht erreichbar, laufen die Server mit dem letzten Stand weiter.
 
 - Umstellen: devsven.de → Interface → Minecraft → Verbindung. Von außen ist der Port nicht erreichbar, in der Firewall ist nichts zu öffnen.
@@ -46,11 +46,11 @@ die Abfragen einige Sekunden und schickt sie als einen Aufruf an devsven.de. Ist
 
 ## Bedienen
 
-- **Jarvis:** Fenster Discord-Bots wie gewohnt, oder per Sprache („Spiel Get Lucky im Discord“, „Wie geht es dem Bot-Server?“).
+- **Jarvis:** Fenster Discord-Bots wie gewohnt, oder per Sprache („Spiel Get Lucky im Discord“, „Wie geht es dem Botserver?“).
 - **AMP-Konsole:** `hilfe`, `status`, `bots`, `start NAME`, `stop NAME`, `neustart NAME`, `schluessel`, `jarvis URL`, `update`, `stop`.
-- **Einstellungen (AMP → Configuration → Bot-Server):** Schlüssel, Jarvis-Adresse, eigene KI (falls ohne Jarvis-Übernahme), Selbst-Update, Zeitzone.
+- **Einstellungen (AMP → Configuration → Botserver):** Schlüssel, Jarvis-Adresse, eigene KI (falls ohne Jarvis-Übernahme), Selbst-Update, Zeitzone.
 - **Selbst-Update:** Standard an. Holt neue Versionen aus GitHub, nur wenn keine Musik läuft (sonst nachts um 4 Uhr). Bei Fehlern zurück zur alten Version.
-- **Zurückholen:** In Jarvis Reiter Bot-Server → „Zurückholen“.
+- **Zurückholen:** In Jarvis Reiter Botserver → „Zurückholen“.
 
 ## Entwickeln
 

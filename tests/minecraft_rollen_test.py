@@ -1,4 +1,4 @@
-"""Discord-Rollen für Minecraft-Ränge: was der Bot-Server beim Abgleich an devsven.de meldet (mc_rollen). Ohne Netz.
+"""Discord-Rollen für Minecraft-Ränge: was der Botserver beim Abgleich an devsven.de meldet (mc_rollen). Ohne Netz.
 Aufruf: python tests/minecraft_rollen_test.py
 """
 import asyncio

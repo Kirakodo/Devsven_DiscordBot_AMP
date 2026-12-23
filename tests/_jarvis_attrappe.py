@@ -1,5 +1,5 @@
-"""Jarvis-Teile, die die übernommenen Discord-Tests brauchen, auf dem Bot-Server aber Jarvis erledigt:
-Rückfrage vor kritischen Werkzeugen (Jarvis fragt, bevor er an den Bot-Server weiterleitet) und Hilfen für den Testaufbau."""
+"""Jarvis-Teile, die die übernommenen Discord-Tests brauchen, auf dem Botserver aber Jarvis erledigt:
+Rückfrage vor kritischen Werkzeugen (Jarvis fragt, bevor er an den Botserver weiterleitet) und Hilfen für den Testaufbau."""
 import re as _re
 
 RISK_DEFAULT = {"lesen": "sofort", "normal": "sofort", "kritisch": "fragen"}

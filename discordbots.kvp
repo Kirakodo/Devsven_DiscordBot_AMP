@@ -1,4 +1,4 @@
-Meta.DisplayName=Devsven Discord-Bots
+Meta.DisplayName=Devsven Botserver
 Meta.Description=Die Discord-Bots aus Jarvis als eigener Dienst: laufen weiter, auch wenn Jarvis aus ist. Steuern ueber Jarvis und devsven.de.
 Meta.OS=Linux
 Meta.AarchSupport=Native
@@ -20,7 +20,7 @@ Meta.ConfigReleaseState=NotSpecified
 Meta.NoCommercialUsage=False
 Meta.ConfigVersion=1
 Meta.AppConfigId=fa940ef3-392c-4c02-ba2c-8592ed5c3fd8
-App.DisplayName=Devsven Discord-Bots
+App.DisplayName=Devsven Botserver
 App.RootDir=./discordbots/
 App.BaseDirectory=./discordbots/
 App.ExecutableWin=
