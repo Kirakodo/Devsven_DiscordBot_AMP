@@ -1,4 +1,4 @@
-# Discord-Bot-Server fuer AMP: Fortschritt in der AMP-Konsole anzeigen (von install.sh und start.sh eingebunden).
+# Devsven Botserver fuer AMP: Fortschritt in der AMP-Konsole anzeigen (von install.sh und start.sh eingebunden).
 # Die Konsole zeigt nur ganze Zeilen. Lange Schritte melden sich deshalb regelmaessig mit einer neuen Zeile,
 # damit man sieht, dass nichts haengt.
 

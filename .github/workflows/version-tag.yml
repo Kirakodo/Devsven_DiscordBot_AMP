@@ -1,6 +1,6 @@
 # Versionsnummer für jeden Stand auf main: setzt das Git-Tag vX.Y.N (X.Y aus der Datei version-basis.txt,
 # N = Merges seit der letzten Änderung an version-basis.txt, siehe .github/scripts/version.sh).
-# Der Bot-Server zeigt damit "Version 1.0.3" statt eines Commit-Kürzels (Status, Jarvis, devsven, Konsole).
+# Der Botserver zeigt damit "Version 1.0.3" statt eines Commit-Kürzels (Status, Jarvis, devsven, Konsole).
 name: Versionsnummer
 
 on:

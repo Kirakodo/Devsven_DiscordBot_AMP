@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Discord-Bot-Server fuer AMP: startet den Dienst und bleibt im Vordergrund.
+# Devsven Botserver fuer AMP: startet den Dienst und bleibt im Vordergrund.
 # - Konsole: Befehle gehen an den Dienst (hilfe, status, bots, start/stop NAME, schluessel, update, stop).
 # - Absturz: Neustart nach kurzer Pause (die Bots sollen immer laufen).
 # - Selbst-Update: Der Dienst beendet sich mit Code 42 und legt data/selfupdate.req an (Zeile 1: Commit).
@@ -42,7 +42,7 @@ self_update() {
     echo "[Update] FEHLER: Neuer Stand konnte nicht geladen werden. Der alte Stand bleibt."
   fi
   rm -rf app.new app.tgz
-  echo "[Update 3/3] $([[ $ok == 1 ]] && echo "Fertig in $(_dur $((SECONDS - t0))).") Bot-Server startet neu ..."
+  echo "[Update 3/3] $([[ $ok == 1 ]] && echo "Fertig in $(_dur $((SECONDS - t0))).") Botserver startet neu ..."
 }
 
 PID=""
@@ -53,7 +53,7 @@ stop_all() {
   [[ -n "$PID" ]] && kill -TERM "$PID" 2>/dev/null && { sleep 5; kill -KILL "$PID" 2>/dev/null; } &
   [[ -n "$PID" ]] && wait "$PID" 2>/dev/null
   aufraeumen
-  echo "Bot-Server ist beendet."
+  echo "Botserver ist beendet."
   exit 0
 }
 trap stop_all TERM INT HUP
@@ -72,7 +72,7 @@ while :; do
   # Gewollt gestoppt (Konsole „stop“/AMP Stop) oder von außen hart beendet (Kill = 137, TERM = 143): nicht neu starten
   if [[ -f data/stop.req || $RC == 137 || $RC == 143 ]]; then
     rm -f data/stop.req
-    echo "Bot-Server ist beendet (Code $RC)."
+    echo "Botserver ist beendet (Code $RC)."
     exit 0
   fi
   if [[ $RC == 42 && -f data/selfupdate.req ]]; then
@@ -80,15 +80,15 @@ while :; do
     exec bash "$R/app/server/start.sh"
   fi
   if [[ $RC == 0 ]]; then
-    echo "Bot-Server ist beendet."
+    echo "Botserver ist beendet."
     exit 0
   fi
   (( SECONDS - T > 300 )) && FAILS=0
   FAILS=$((FAILS + 1))
   if (( FAILS > 5 )); then
-    echo "FEHLER: Bot-Server stuerzt immer wieder ab (Code $RC). Letzte Zeilen oben. Stopp."
+    echo "FEHLER: Botserver stuerzt immer wieder ab (Code $RC). Letzte Zeilen oben. Stopp."
     exit 1
   fi
-  echo "Bot-Server wurde beendet (Code $RC). Neustart in $((FAILS * 5)) s ($FAILS/5) ..."
+  echo "Botserver wurde beendet (Code $RC). Neustart in $((FAILS * 5)) s ($FAILS/5) ..."
   sleep $((FAILS * 5))
 done

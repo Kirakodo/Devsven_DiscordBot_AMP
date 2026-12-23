@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Discord-Bot-Server fuer AMP: installiert bzw. aktualisiert alles im Instanz-Ordner (wird von AMP beim "Update" aufgerufen).
+# Devsven Botserver fuer AMP: installiert bzw. aktualisiert alles im Instanz-Ordner (wird von AMP beim "Update" aufgerufen).
 # Ordner (relativ zu discordbots/):
 #   app/    dieses Repo (wird bei jedem Update ersetzt)
 #   tools/  uv und Python
@@ -48,4 +48,4 @@ print(json.load(r)["sha"])
 PY
 fi
 echo "Stand: $(cut -c1-7 app/VERSION 2>/dev/null || echo unbekannt)"
-echo "Bot-Server installiert ($(_dur $((SECONDS - T0)))). Jetzt Start klicken."
+echo "Botserver installiert ($(_dur $((SECONDS - T0)))). Jetzt Start klicken."

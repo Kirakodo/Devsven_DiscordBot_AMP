@@ -1,9 +1,9 @@
 [
     {
         "DisplayName": "Schluessel",
-        "Category": "Bot-Server",
+        "Category": "Botserver",
         "Subcategory": "Zugang:lock:1",
-        "Description": "Schluessel, mit dem Jarvis den Bot-Server steuert (mindestens 16 Zeichen). Leer: wird einmal erzeugt, anzeigen mit dem Konsolenbefehl schluessel.",
+        "Description": "Schluessel, mit dem Jarvis den Botserver steuert (mindestens 16 Zeichen). Leer: wird einmal erzeugt, anzeigen mit dem Konsolenbefehl schluessel.",
         "Keywords": "key",
         "FieldName": "Key",
         "InputType": "password",
@@ -14,7 +14,7 @@
     },
     {
         "DisplayName": "Jarvis-Adresse",
-        "Category": "Bot-Server",
+        "Category": "Botserver",
         "Subcategory": "Zugang:lock:1",
         "Description": "Optional: Adresse von Jarvis, z. B. https://jarvis.example.de:8765. Leer: wird beim Umzug aus Jarvis automatisch eingetragen.",
         "Keywords": "jarvisurl",
@@ -27,9 +27,9 @@
     },
     {
         "DisplayName": "Eigene Adressen",
-        "Category": "Bot-Server",
+        "Category": "Botserver",
         "Subcategory": "Zugang:lock:1",
-        "Description": "Optional: Domain(s) oder IP(s), unter denen der Bot-Server erreichbar ist (nur fuer die Anzeige in der Konsole).",
+        "Description": "Optional: Domain(s) oder IP(s), unter denen der Botserver erreichbar ist (nur fuer die Anzeige in der Konsole).",
         "Keywords": "publichost",
         "FieldName": "PublicHost",
         "InputType": "text",
@@ -40,7 +40,7 @@
     },
     {
         "DisplayName": "KI-Anbieter",
-        "Category": "Bot-Server",
+        "Category": "Botserver",
         "Subcategory": "KI ohne Jarvis:psychology:2",
         "Description": "Nur wenn Jarvis aus ist und keine KI aus Jarvis uebernommen wurde: Name des Anbieters (nur Anzeige).",
         "Keywords": "kianbieter",
@@ -53,7 +53,7 @@
     },
     {
         "DisplayName": "KI-Adresse",
-        "Category": "Bot-Server",
+        "Category": "Botserver",
         "Subcategory": "KI ohne Jarvis:psychology:2",
         "Description": "OpenAI-kompatible Adresse, z. B. https://api.openai.com/v1 oder https://generativelanguage.googleapis.com/v1beta/openai. Leer: KI-Zugaenge kommen beim Umzug aus Jarvis.",
         "Keywords": "kiurl",
@@ -66,7 +66,7 @@
     },
     {
         "DisplayName": "KI-Schluessel",
-        "Category": "Bot-Server",
+        "Category": "Botserver",
         "Subcategory": "KI ohne Jarvis:psychology:2",
         "Description": "API-Schluessel fuer die KI-Adresse.",
         "Keywords": "kikey",
@@ -79,7 +79,7 @@
     },
     {
         "DisplayName": "KI-Modell",
-        "Category": "Bot-Server",
+        "Category": "Botserver",
         "Subcategory": "KI ohne Jarvis:psychology:2",
         "Description": "Modellname, z. B. gpt-4o-mini oder gemini-2.5-flash.",
         "Keywords": "kimodell",
@@ -92,9 +92,9 @@
     },
     {
         "DisplayName": "Selbst-Update",
-        "Category": "Bot-Server",
+        "Category": "Botserver",
         "Subcategory": "System:settings:3",
-        "Description": "Bot-Server laedt neue Versionen im Hintergrund, wenn gerade keine Musik laeuft (sonst nachts um 4 Uhr).",
+        "Description": "Botserver laedt neue Versionen im Hintergrund, wenn gerade keine Musik laeuft (sonst nachts um 4 Uhr).",
         "Keywords": "autoupdate",
         "FieldName": "AutoUpdate",
         "InputType": "enum",
@@ -108,7 +108,7 @@
     },
     {
         "DisplayName": "Zeitzone",
-        "Category": "Bot-Server",
+        "Category": "Botserver",
         "Subcategory": "System:settings:3",
         "Description": "Fuer geplante Nachrichten, Events und Oeffnungszeiten.",
         "Keywords": "timezone",
@@ -121,7 +121,7 @@
     },
     {
         "DisplayName": "Log-Level",
-        "Category": "Bot-Server",
+        "Category": "Botserver",
         "Subcategory": "System:settings:3",
         "Description": "Wie ausfuehrlich der Webserver loggt.",
         "Keywords": "loglevel",
@@ -138,7 +138,7 @@
     },
     {
         "DisplayName": "Repo-Zweig",
-        "Category": "Bot-Server",
+        "Category": "Botserver",
         "Subcategory": "System:settings:3",
         "Description": "Zweig von Kirakodo/Devsven_DiscordBot_AMP, der beim Update geladen wird.",
         "Keywords": "repobranch",

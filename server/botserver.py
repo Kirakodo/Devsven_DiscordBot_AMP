@@ -1,4 +1,4 @@
-# Discord-Bot-Server (Kirakodo/Devsven_DiscordBot_AMP)
+# Devsven Botserver (Kirakodo/Devsven_DiscordBot_AMP)
 # =====================================================================================================================
 # Die Discord-Bots aus Jarvis als eigener Dienst (eigene AMP-Instanz). Die Bots laufen weiter, auch wenn Jarvis aus ist.
 # Jarvis und devsven.de steuern sie wie bisher:
@@ -68,7 +68,7 @@ def _env(name: str, default: str) -> str:
 TIMEZONE = _env("DCB_TIMEZONE", "Europe/Berlin")
 USER_TITLE = _env("DCB_USER_TITLE", "Sir")
 
-app = FastAPI(title="Discord-Bot-Server", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Devsven Botserver", docs_url=None, redoc_url=None, openapi_url=None)
 
 
 # ---------------- Ausgabe in der AMP-Konsole ----------------
@@ -163,7 +163,7 @@ def _person_of(dev: str) -> str:
     return ""
 
 
-def _dc_extern() -> bool:   # in Jarvis: laufen die Bots auf dem Bot-Server? Hier ist der Bot-Server selbst.
+def _dc_extern() -> bool:   # in Jarvis: laufen die Bots auf dem Botserver? Hier ist der Botserver selbst.
     return False
 
 
@@ -893,7 +893,7 @@ def _dc_davey_passend() -> None:
             return
         if "davey" in _sys.modules:  # schon geladen (Binärmodul): gilt erst nach Neustart
             _dc_davey_st.update(ok=False, fehler="neustart")
-            print("[Discord-Ton] Passende davey-Version installiert, wirkt nach einem Neustart des Bot-Servers.", flush=True)
+            print("[Discord-Ton] Passende davey-Version installiert, wirkt nach einem Neustart des Botservers.", flush=True)
         else:
             print(f"[Discord-Ton] {DC_DAVEY} installiert.", flush=True)
     except Exception as exc:  # noqa: BLE001
@@ -1272,7 +1272,7 @@ def _dc_grund(exc: BaseException | str) -> str:
     lo = t.lower()
     if "confirm you" in lo and "bot" in lo or "sign in to confirm" in lo:
         return ("YouTube blockt den Server (Bot-Prüfung „Sign in to confirm you're not a bot“). Abhilfe: in Jarvis am PC einmal bei "
-                "YouTube anmelden (Discord-Bots → Bot-Server → YouTube → „Bei YouTube anmelden“), Jarvis holt die Cookies selbst.")
+                "YouTube anmelden (Discord-Bots → Botserver → YouTube → „Bei YouTube anmelden“), Jarvis holt die Cookies selbst.")
     if "requested format is not available" in lo or "javascript runtime" in lo or "n challenge" in lo or "only images are available" in lo:
         return "YouTube liefert keine Tonspur (JS-Laufzeit Deno/yt-dlp-ejs fehlt oder yt-dlp ist veraltet)."
     if "ffmpeg" in lo and ("not found" in lo or "no such file" in lo or "fehlt" in lo):
@@ -1777,7 +1777,7 @@ def _dc_yt_suche_ersatz(t: dict) -> str:
 
 
 # Heimweg: Home Assistant zuhause holt den Ton über die Heim-IP (die YouTube nicht sperrt) und reicht ihn über Jarvis
-# weiter. Jarvis setzt _dc_heim_fn auf die HA-Brücke, der Bot-Server auf die Brücke zu Jarvis. Fällt HA aus, geht es
+# weiter. Jarvis setzt _dc_heim_fn auf die HA-Brücke, der Botserver auf die Brücke zu Jarvis. Fällt HA aus, geht es
 # ohne weiter (Spiegel, SoundCloud).
 _dc_heim_fn = None
 
@@ -2816,7 +2816,7 @@ async def _dc_dave_pruefen(vc) -> None:
         except Exception:  # noqa: BLE001
             dv = "?"
         print(f"[Discord-Ton] Verschlüsselung (DAVE v{st['version']}) ist nach {DC_DAVE_PRUEF_S:.0f} s nicht bereit: Discord verwirft "
-              f"den Ton (davey {dv}). Der Bot-Server stellt davey beim nächsten Start auf {DC_DAVEY} um.", flush=True)
+              f"den Ton (davey {dv}). Der Botserver stellt davey beim nächsten Start auf {DC_DAVEY} um.", flush=True)
         _dc_davey_st.pop("ok", None)
         await asyncio.to_thread(_dc_davey_passend)
     except Exception as exc:  # noqa: BLE001
@@ -4624,7 +4624,7 @@ async def dc_start(bid: str) -> dict:
     if IS_PC:
         return {"fehler": "Discord-Bots laufen auf dem Server."}
     if _dc_extern():
-        return {"fehler": "Die Discord-Bots laufen auf dem Bot-Server (Discord-Bots → Bot-Server)."}
+        return {"fehler": "Die Discord-Bots laufen auf dem Botserver (Discord-Bots → Botserver)."}
     r = _dc_run.get(b["id"]) or {}
     if r.get("status") in ("online", "startet"):
         return {"ok": True, "meldung": f"„{b.get('name')}“ läuft schon."}
@@ -9547,7 +9547,7 @@ def dc_nl(text: str) -> dict | None:  # noqa: F811 - eigene Automatisierungen zu
 
 
 # =====================================================================================================================
-# Bot-Server: Zugang, Schnittstelle für Jarvis, Umzug, Brücke, Konsole, Selbst-Update, Start
+# Botserver: Zugang, Schnittstelle für Jarvis, Umzug, Brücke, Konsole, Selbst-Update, Start
 # =====================================================================================================================
 DCB_PORT = int(_env("DCB_PORT", "8790") or 8790)
 DCB_REPO = _env("DCB_REPO", "Kirakodo/Devsven_DiscordBot_AMP")
@@ -9559,7 +9559,7 @@ UMZUG_SECRETS = ("discord_bots", "spotify_client_id", "spotify_refresh_token", "
 UMZUG_KV_PRE = ("discord_", "dca_", "dcx_")
 UMZUG_KV = ("user_name",)
 
-# devsven.de soll sehen, wo die Bots laufen: beim Abgleich (sync) schickt der Bot-Server
+# devsven.de soll sehen, wo die Bots laufen: beim Abgleich (sync) schickt der Botserver
 # quelle/version/jarvis mit. discord_jarvis.php darf die Felder ignorieren (ältere Seite).
 _dc_dsv_jarvis = _dc_dsv
 
@@ -9578,7 +9578,7 @@ async def _dc_dsv(aktion: str, **kw) -> dict:
 
 
 # Direkt-Weg (Sven 20.12.: „Die Sachen sollen am besten direkt an den Server gesendet werden bei Klick“):
-# devsven.de speichert einen Befehl und stößt den Bot-Server sofort an (POST /dsv/jetzt mit X-Kick-Key). Der holt
+# devsven.de speichert einen Befehl und stößt den Botserver sofort an (POST /dsv/jetzt mit X-Kick-Key). Der holt
 # sich den Befehl dann gleich selbst beim Abgleich, statt bis zu 10 s zu warten. Der Anstoß trägt keine Daten: wer den
 # Schlüssel nicht kennt, kann nichts auslösen, und auch mit Schlüssel nur einen Abgleich.
 def _dcb_kick_key() -> str:
@@ -9633,7 +9633,7 @@ async def _zugang(request: Request, call_next):
     if not _key_ok(request):
         _fails[ip] = recent + [now]
         if request.method == "GET" and "text/html" in request.headers.get("accept", ""):
-            return Response("Schlüssel nötig", status_code=401, headers={"WWW-Authenticate": 'Basic realm="Discord-Bot-Server"'})
+            return Response("Schlüssel nötig", status_code=401, headers={"WWW-Authenticate": 'Basic realm="Devsven Botserver"'})
         return JSONResponse({"fehler": "Schlüssel fehlt oder falsch (X-Bot-Key)."}, status_code=401)
     _fails.pop(ip, None)
     return await call_next(request)
@@ -9664,8 +9664,8 @@ def dcb_status() -> dict:
 async def dcb_start_seite():
     s = dcb_status()
     zeilen = "".join(f"<li>{_html.escape(str(b['name']))} ({_html.escape(str(b['typ']))}): <b>{_html.escape(b['status'])}</b></li>" for b in s["bots"])
-    return HTMLResponse(f"<!doctype html><meta charset=utf-8><title>Discord-Bot-Server</title><body style='font-family:sans-serif;background:#0b1220;color:#dde'>"
-                        f"<h2>Discord-Bot-Server</h2><p>Version {bot_version()} · Jarvis {'online' if s['jarvis']['online'] else 'nicht erreichbar'}"
+    return HTMLResponse(f"<!doctype html><meta charset=utf-8><title>Devsven Botserver</title><body style='font-family:sans-serif;background:#0b1220;color:#dde'>"
+                        f"<h2>Devsven Botserver</h2><p>Version {bot_version()} · Jarvis {'online' if s['jarvis']['online'] else 'nicht erreichbar'}"
                         f" · devsven.de {'verbunden' if s['devsven']['verbunden'] else 'nicht verbunden'}</p><ul>{zeilen or '<li>Noch keine Bots</li>'}</ul>"
                         "<p>Steuern über Jarvis (Fenster Discord-Bots) oder devsven.de (Inhalte → Discord-Bots).</p></body>")
 
@@ -9687,7 +9687,7 @@ async def dcb_werkzeug(request: Request):
     name, args, ctx = str(d.get("name") or ""), d.get("args") or {}, d.get("ctx") or {}
     t = TOOLS.get(name)
     if not t:
-        return JSONResponse({"fehler": f"Werkzeug „{name}“ gibt es auf dem Bot-Server nicht (Bot-Server aktualisieren?)."})
+        return JSONResponse({"fehler": f"Werkzeug „{name}“ gibt es auf dem Botserver nicht (Botserver aktualisieren?)."})
     try:
         res = await t["fn"](args if isinstance(args, dict) else {}, ctx if isinstance(ctx, dict) else {})
     except Exception as exc:  # noqa: BLE001
@@ -9921,7 +9921,7 @@ def _vname(sha: str) -> str:
 
 
 def bot_version() -> str:
-    """Version dieses Bot-Servers für Anzeigen (Status, Jarvis, devsven, Konsole)."""
+    """Version dieses Botservers für Anzeigen (Status, Jarvis, devsven, Konsole)."""
     return _vname(BOT_VERSION)
 
 
@@ -10025,7 +10025,7 @@ async def _melder_loop() -> None:
 # ---------------- AMP-Konsole ----------------
 KONSOLE_BEFEHLE = (("status", "Überblick über alles"), ("bots", "alle Bots mit Zustand"), ("start NAME", "Bot starten"), ("stop NAME", "Bot anhalten"),
                    ("neustart NAME", "Bot neu starten"), ("schluessel", "Schlüssel für Jarvis anzeigen"), ("jarvis ADRESSE", "Adresse von Jarvis ändern"),
-                   ("update", "neue Version holen"), ("stop", "Bot-Server beenden"))
+                   ("update", "neue Version holen"), ("stop", "Botserver beenden"))
 
 
 def _tafel(titel: str, zeilen) -> str:
@@ -10051,7 +10051,7 @@ def _status_tafel() -> str:
     j, d = s["jarvis"], s["devsven"]
     an = sum(b["status"] == "online" for b in s["bots"])
     wart = f", {j['warteschlange']} Einträge warten" if j["warteschlange"] else ""
-    return _tafel(f"Discord-Bot-Server {s['version']}", [
+    return _tafel(f"Devsven Botserver {s['version']}", [
         ("Bots", f"{an} von {len(s['bots'])} online" + (f", {s['spielt']} mit Musik" if s["spielt"] else "")),
         ("Jarvis", (f"{'online' if j['online'] else 'nicht erreichbar'} ({j['url']})" if j["url"] else "keine Adresse") + wart),
         ("devsven.de", "verbunden" if d["ok"] else (d["fehler"] or "nicht verbunden")),
@@ -10103,7 +10103,7 @@ async def _konsole(zeile: str) -> None:
         else:
             dcb_update_anfordern(sha, "Konsole")
     elif cmd in ("stop", "exit", "quit"):
-        print("Bot-Server wird beendet ...", flush=True)
+        print("Botserver wird beendet ...", flush=True)
         _dcb_beenden(0)
     else:
         print(f"Den Befehl „{t}“ gibt es nicht. „hilfe“ zeigt alle Befehle.", flush=True)
@@ -10143,7 +10143,7 @@ def _dcb_beenden(code: int) -> None:
 
     def _notaus():  # hängt etwas (Sprachverbindung, yt-dlp im Hilfs-Thread, offene Verbindung): hart beenden
         time.sleep(DCB_STOP_MAX)
-        print(f"Bot-Server beendet (nach {int(DCB_STOP_MAX)} s hart beendet).", flush=True)
+        print(f"Botserver beendet (nach {int(DCB_STOP_MAX)} s hart beendet).", flush=True)
         _dcb_pot_aus()
         os._exit(code)
 
@@ -10232,13 +10232,13 @@ def main() -> None:
                   ("Minecraft-Brücke", _mcb_text())]
         if gen and not _jv_conf()["url"]:
             zeilen.append(("Schlüssel", "„schluessel“ zeigt den Schlüssel für Jarvis"))
-        print(_tafel(f"Discord-Bot-Server {bot_version()}", [*zeilen, ("Befehle", "„hilfe“ zeigt alle Befehle")]), flush=True)
+        print(_tafel(f"Devsven Botserver {bot_version()}", [*zeilen, ("Befehle", "„hilfe“ zeigt alle Befehle")]), flush=True)
 
     async def _run():
         asyncio.get_running_loop().create_task(_bereit())
         await srv.serve()
     asyncio.run(_run())
-    print("Bot-Server beendet.", flush=True)
+    print("Botserver beendet.", flush=True)
     _dcb_pot_aus()
     os._exit(_EXIT["code"])  # nicht auf Hilfs-Threads warten (yt-dlp, Token-Helfer)
 
@@ -10512,7 +10512,7 @@ async def _dca_aktion(bot: str, was: str, w: dict, von: str = "Jarvis") -> dict:
 
 # ---------------- Eigene Cronjobs (angelegt auf devsven.de › System › Cronjobs, 18.12.2026) ----------------
 # devsven.de schickt beim Abgleich die Liste „cronjobs“ (immer komplett) und „cron_jetzt“ (Knopf „Jetzt ausführen“).
-# Der Bot-Server prüft alle 20 s, welche Jobs in dieser Minute dran sind (Cron mit 5 Teilen, Zeitzone wie die Automatik),
+# Der Botserver prüft alle 20 s, welche Jobs in dieser Minute dran sind (Cron mit 5 Teilen, Zeitzone wie die Automatik),
 # und führt sie aus: Art „url“ = Adresse aufrufen (nur https, keine internen Adressen), Art „discord“ = ein Befehl wie
 # von der Discord-Seite (Nachricht, Abspielen, Start/Stopp …). Ergebnisse gehen beim nächsten Abgleich als „cron_laeufe“ zurück.
 import ipaddress as _ipaddress

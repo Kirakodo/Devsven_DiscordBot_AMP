@@ -1,4 +1,4 @@
-"""Direkt-Weg devsven.de -> Bot-Server (Sven 20.12.: „Buttons wie nächster Titel gehen gar nicht“, „direkt an den Server
+"""Direkt-Weg devsven.de -> Botserver (Sven 20.12.: „Buttons wie nächster Titel gehen gar nicht“, „direkt an den Server
 senden bei Klick“). Prüft ohne Netz:
 - /dsv/jetzt: ohne/mit falschem X-Kick-Key 401, mit Schlüssel sofort abgleichen (Wecker), Doppelklick zusammengefasst,
 - Abgleich schickt direkt={url, key} an devsven.de mit,

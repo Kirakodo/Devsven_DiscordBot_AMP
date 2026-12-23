@@ -3,7 +3,7 @@
         "Protocol": "TCP",
         "Port": 8790,
         "Ref": "BotPort",
-        "Name": "Bot-Server",
+        "Name": "Botserver",
         "Description": "Schnittstelle fuer Jarvis per HTTPS (eigenes Zertifikat, Schluessel noetig)."
     }
 ]

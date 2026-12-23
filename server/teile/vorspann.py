@@ -1,4 +1,4 @@
-# Discord-Bot-Server (Kirakodo/Devsven_DiscordBot_AMP)
+# Devsven Botserver (Kirakodo/Devsven_DiscordBot_AMP)
 # =====================================================================================================================
 # Die Discord-Bots aus Jarvis als eigener Dienst (eigene AMP-Instanz). Die Bots laufen weiter, auch wenn Jarvis aus ist.
 # Jarvis und devsven.de steuern sie wie bisher:
@@ -68,7 +68,7 @@ def _env(name: str, default: str) -> str:
 TIMEZONE = _env("DCB_TIMEZONE", "Europe/Berlin")
 USER_TITLE = _env("DCB_USER_TITLE", "Sir")
 
-app = FastAPI(title="Discord-Bot-Server", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="Devsven Botserver", docs_url=None, redoc_url=None, openapi_url=None)
 
 
 # ---------------- Ausgabe in der AMP-Konsole ----------------
@@ -163,7 +163,7 @@ def _person_of(dev: str) -> str:
     return ""
 
 
-def _dc_extern() -> bool:   # in Jarvis: laufen die Bots auf dem Bot-Server? Hier ist der Bot-Server selbst.
+def _dc_extern() -> bool:   # in Jarvis: laufen die Bots auf dem Botserver? Hier ist der Botserver selbst.
     return False
 
 

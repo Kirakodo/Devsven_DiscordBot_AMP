@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Versionsnummer des Bot-Servers X.Y.N für den aktuellen Commit.
+# Versionsnummer des Botservers X.Y.N für den aktuellen Commit.
 # X.Y steht in der Datei version-basis.txt (von Hand erhöhen bei großen Schritten),
 # N = Anzahl Commits seit der letzten Änderung an version-basis.txt (jeder Merge auf main zählt +1).
 # Braucht die ganze Git-Geschichte (actions/checkout mit fetch-depth: 0).

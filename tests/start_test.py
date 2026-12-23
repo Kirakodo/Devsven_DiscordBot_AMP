@@ -1,4 +1,4 @@
-"""Startet den echten Bot-Server so wie AMP (start.sh → „python -I“, Ordner discordbots/app) und prüft, dass die Minecraft-Brücke läuft.
+"""Startet den echten Botserver so wie AMP (start.sh → „python -I“, Ordner discordbots/app) und prüft, dass die Minecraft-Brücke läuft.
 23.12.2026: „No module named 'mc_bruecke'“, weil die anderen Tests ohne „-I“ liefen. Aufruf: python tests/start_test.py
 """
 import json
@@ -59,7 +59,7 @@ try:
     check("No module named" not in t and "nicht gestartet" not in t and "Traceback" not in t, "keine fehlende Datei")
     p.stdin.write("stop\n")
     p.stdin.flush()
-    check(p.wait(20) == 0, "stop beendet den Bot-Server")
+    check(p.wait(20) == 0, "stop beendet den Botserver")
 finally:
     if p.poll() is None:
         p.terminate()

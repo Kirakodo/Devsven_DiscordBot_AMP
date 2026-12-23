@@ -2,8 +2,8 @@
 # Sven (18.12.): „Verhindere, dass so etwas nie wieder passiert“ – AMP blieb bei „Stopping“ hängen, Kill half nicht.
 # Prüft start.sh mit einem Ersatz-Bot-Server, der wie der echte einen Hilfsprozess (Token-Helfer) startet:
 #  1) Konsole „stop“ (so stoppt AMP)        -> start.sh endet schnell, kein Neustart, kein Rest-Prozess
-#  2) Bot-Server hängt, AMP killt ihn (137)  -> kein Neustart, kein Rest-Prozess
-#  3) TERM an start.sh, Bot-Server hängt     -> nach höchstens ~7 s alles aus
+#  2) Botserver hängt, AMP killt ihn (137)  -> kein Neustart, kein Rest-Prozess
+#  3) TERM an start.sh, Botserver hängt     -> nach höchstens ~7 s alles aus
 #  4) Absturz (Code 1)                       -> Neustart bleibt erhalten
 set -u
 HIER="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,7 +17,7 @@ aufbau() {  # $1 = Verhalten des Ersatz-Bot-Servers
   cp "$HIER/server/start.sh" "$HIER/server/progress.sh" "$T/app/server/"
   cat > "$T/.venv/bin/python" <<EOF
 #!/usr/bin/env bash
-# Hilfsprozess wie der Token-Helfer (Deno): gleiche Kommandozeile, überlebt den Bot-Server
+# Hilfsprozess wie der Token-Helfer (Deno): gleiche Kommandozeile, überlebt den Botserver
 ( exec -a "deno run ../src/main.ts --port 4416" sleep 600 ) &
 echo "lauf \$\$" >> "$T/data/laeufe"
 $1
@@ -27,7 +27,7 @@ EOF
 reste() { pgrep -f "main.ts --port 4416" >/dev/null; }
 laeufe() { wc -l < "$T/data/laeufe" 2>/dev/null || echo 0; }
 
-# 1) Konsole „stop“: Bot-Server legt stop.req an und endet (Hilfsprozess bleibt übrig wie früher)
+# 1) Konsole „stop“: Botserver legt stop.req an und endet (Hilfsprozess bleibt übrig wie früher)
 aufbau 'while read -r z; do [[ "$z" == stop ]] && { touch "$DCB_DATA_DIR/stop.req"; exit 0; }; done'
 t0=$SECONDS
 timeout 20 bash "$T/app/server/start.sh" < <(sleep 1; echo stop; sleep 30) > "$T/log" 2>&1 &
@@ -39,7 +39,7 @@ dauer=$((SECONDS - t0))
 reste && fehl "Konsole stop: Token-Helfer läuft noch" || ok "Konsole stop: kein Rest-Prozess"
 pkill -KILL -f "main.ts --port 4416" 2>/dev/null; rm -rf "$T"
 
-# 2) Bot-Server hängt, AMP killt ihn (SIGKILL = 137)
+# 2) Botserver hängt, AMP killt ihn (SIGKILL = 137)
 aufbau 'sleep 600'
 timeout 20 bash "$T/app/server/start.sh" < /dev/null > "$T/log" 2>&1 &
 SP=$!
@@ -53,7 +53,7 @@ dauer=$((SECONDS - t0))
 reste && fehl "Kill: Token-Helfer läuft noch" || ok "Kill: kein Rest-Prozess"
 pkill -KILL -f "main.ts --port 4416" 2>/dev/null; rm -rf "$T"
 
-# 3) TERM an start.sh, Bot-Server ignoriert TERM
+# 3) TERM an start.sh, Botserver ignoriert TERM
 aufbau 'trap "" TERM; sleep 600'
 bash "$T/app/server/start.sh" < /dev/null > "$T/log" 2>&1 &
 SP=$!
@@ -63,7 +63,7 @@ kill -TERM $SP
 for _ in $(seq 1 15); do kill -0 $SP 2>/dev/null || break; sleep 1; done
 dauer=$((SECONDS - t0))
 if kill -0 $SP 2>/dev/null; then fehl "TERM: start.sh läuft nach ${dauer} s noch"; kill -KILL $SP; else ok "TERM: start.sh endet in ${dauer} s"; fi
-kill -0 "$(awk '{print $2}' "$T/data/laeufe" | tail -1)" 2>/dev/null && fehl "TERM: Bot-Server läuft noch" || ok "TERM: Bot-Server ist aus"
+kill -0 "$(awk '{print $2}' "$T/data/laeufe" | tail -1)" 2>/dev/null && fehl "TERM: Botserver läuft noch" || ok "TERM: Botserver ist aus"
 reste && fehl "TERM: Token-Helfer läuft noch" || ok "TERM: kein Rest-Prozess"
 kill -KILL "$(awk '{print $2}' "$T/data/laeufe" | tail -1)" 2>/dev/null; pkill -KILL -f "main.ts --port 4416" 2>/dev/null; rm -rf "$T"
 
