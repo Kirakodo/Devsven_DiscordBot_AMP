@@ -35,6 +35,15 @@ Auf devsven.de ist nichts hochzuladen: der Bot-Server gleicht die Seite selbst a
 
 Für den Verlauf muss im Discord Developer Portal der **Message Content Intent** an sein.
 
+## Minecraft-Brücke
+
+Die Devsven-Plugins der Minecraft-Server auf demselben Rechner fragen `http://127.0.0.1:8791` statt der Webseite. Der Bot-Server sammelt
+die Abfragen einige Sekunden und schickt sie als einen Aufruf an devsven.de. Ist die Webseite nicht erreichbar, laufen die Server mit dem letzten Stand weiter.
+
+- Umstellen: devsven.de → Interface → Minecraft → Verbindung. Von außen ist der Port nicht erreichbar, in der Firewall ist nichts zu öffnen.
+- Prüfen: AMP-Konsole `status`.
+- Anderer Port oder aus (`0`): Umgebungsvariable `DCB_MC_PORT`.
+
 ## Bedienen
 
 - **Jarvis:** Fenster Discord-Bots wie gewohnt, oder per Sprache („Spiel Get Lucky im Discord“, „Wie geht es dem Bot-Server?“).
