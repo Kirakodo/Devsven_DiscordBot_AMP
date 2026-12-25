@@ -96,6 +96,9 @@ if not c.exists():
     c.parent.mkdir(exist_ok=True); c.write_text('{{"xboxLiveXstsToken": {{"expireTimeMs": 99999999999999, "token": "{TOKEN}", "userHash": "77"}}}}')
 z("[Primary Session] Successfully authenticated as Test Bot (2535400000000000) with 3/1000 friends")
 z("[Primary Session] Creation of Xbox LIVE session was successful!")
+if Path("screenshot.jpg").exists():
+    if Path("bild_zu").exists(): z("[Primary Session] Unable to set showcase image, you are likely being rate limited", "ERROR")
+    else: z("[Primary Session] Setting showcase image"); z("[Primary Session] Successfully set showcase image")
 z("[Primary Session] Failed to get auth header {TOKEN}", "ERROR")
 z("[Primary Session] Added Beispiel Freund (2535411111111111) as a friend")
 while True:
@@ -117,7 +120,7 @@ def java_tgz() -> bytes:
 
 
 JAVA, PROG = java_tgz(), b"programm 167"
-netz = {"java_sha": "0" * 64, "digest": "sha256:" + hashlib.sha256(PROG).hexdigest(), "tag": "167", "prog": PROG, "geholt": [],
+netz = {"java_sha": "0" * 64, "digest": "sha256:" + hashlib.sha256(PROG).hexdigest(), "tag": "167", "prog": PROG, "geholt": [], "bild": b"<html>",
         "xbox": {"status": 200, "offen": {}, "nein": set(), "put": [], "kopf": ""}}
 
 
@@ -138,6 +141,8 @@ def antwort(r: httpx.Request) -> httpx.Response:
             return httpx.Response(400, json={"code": 1011, "description": "The requested friend operation was forbidden."})
         x["offen"].pop(xuid, None)
         return httpx.Response(200, json={"isFriend": True})
+    if u.startswith(xb.BANNER_URL):
+        return httpx.Response(200, content=netz["bild"])
     if u.startswith(xb.JAVA_API):
         return httpx.Response(200, json=[{"binary": {"package": {"link": "https://github.com/adoptium/x/jre.tar.gz", "checksum": netz["java_sha"]}}}])
     if "adoptium" in u:
@@ -229,6 +234,26 @@ def main():
     check(bis(lambda: "noch kein Xbox-Profil" in b.stand()["fehler"]), f"Grund der abgelehnten Anmeldung steht da: {b.stand()['fehler']}")
     (d / "kein_profil").unlink()
     check(bis(lambda: b.stand()["zustand"] == "angemeldet"), "Danach wieder angemeldet")
+
+    # ---------- Banner ----------
+    bild = b"\xff\xd8\xff" + b"bild" * 50
+    soll = {"url": xb.BANNER_URL + "switch-banner-1.jpg", "sha256": hashlib.sha256(bild).hexdigest()}
+    check(not b.banner({**soll, "url": "https://boese.example/a.jpg"}) and not b.banner({**soll, "url": xb.BANNER_URL + "../../x.jpg"}) and not b.banner(None), "Banner nur aus dem Ordner auf devsven.de")
+    alt, xb.BANNER_WIEDER = b._proc.pid, 0.5
+    check(b.banner(soll) and not b.banner(soll), "Neuer Banner wird einmal vorgemerkt")
+    check(bis(lambda: hat("Banner ließ sich nicht holen")) and not (d / "screenshot.jpg").exists() and b._proc.pid == alt, "Falsche Datei: verworfen, Bot läuft weiter")
+    netz["bild"] = bild
+    check(bis(lambda: b._proc is not None and b._proc.pid != alt and b.stand()["banner_lage"] == "ok") and (d / "screenshot.jpg").read_bytes() == bild, "Banner geholt, Xbox-Bot neu gestartet, Banner gesetzt")
+    check(b.stand()["banner"] == soll["sha256"] and hat("Banner auf der Profilseite gesetzt"), "Stand für die Seite „Switch“ stimmt")
+    bis(lambda: b.stand()["zustand"] == "angemeldet")
+    alt = b._proc.pid
+    time.sleep(1)
+    check(not b.banner(soll) and b._proc.pid == alt, "Gleicher Banner: kein Neustart")
+    (d / "bild_zu").touch()
+    b.befehl("neustart")
+    check(bis(lambda: b.stand()["banner_lage"] == "fehler"), "Xbox lehnt das Bild ab: steht im Stand")
+    (d / "bild_zu").unlink()
+
     b.befehl("stop")
     check(bis(lambda: b.stand()["zustand"] == "aus" and b._proc is None), "Stop")
     check(not b.befehl("dumpsession") and not b.befehl(""), "Unbekannte Befehle abgelehnt")
@@ -256,10 +281,13 @@ def main():
     check(h._dca_sync_raus()["xbox"]["code"] == "ABCD1234", "Zustand geht beim Abgleich mit")
     gerufen = []
     b.befehl = gerufen.append
-    j = {"xbox": {"einstellungen": b.e, "befehle": [{"id": "k1", "aktion": "stop"}]}}
+    vorgemerkt = []
+    b.banner = vorgemerkt.append
+    j = {"xbox": {"banner": soll, "einstellungen": b.e, "befehle": [{"id": "k1", "aktion": "stop"}]}}
     for _ in range(2):
         asyncio.run(h._dca_sync_rein(j, {}))
     asyncio.run(h._dca_sync_rein({"xbox": None}, {}))
+    check(vorgemerkt == [soll, soll], "Banner kommt beim Abgleich an")
     check(gerufen == ["stop"], f"Befehl genau einmal ausgeführt: {gerufen}")
     p = b._proc
     t = time.time()
@@ -269,7 +297,7 @@ def main():
     (d / "angemeldet").touch()
     b2 = xb.XboxBot(d, http)
     b2.starten()
-    check(bis(lambda: b2.stand()["zustand"] == "angemeldet") and b2.e["port"] == 19133, "Botserver-Neustart: läuft von selbst mit denselben Einstellungen")
+    check(bis(lambda: b2.stand()["zustand"] == "angemeldet") and b2.e["port"] == 19133 and b2.stand()["banner"] == soll["sha256"], "Botserver-Neustart: läuft von selbst mit denselben Einstellungen")
     b2.toeten()
 
 

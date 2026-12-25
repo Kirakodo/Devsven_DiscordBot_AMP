@@ -1588,6 +1588,8 @@ async def _dca_sync_rein(j: dict, raus: dict) -> None:  # noqa: F811 - + Einstel
         return
     if isinstance(x.get("einstellungen"), dict):
         b.einstellen(x["einstellungen"])
+    if isinstance(x.get("banner"), dict):  # Bild für die Profilseite, von devsven.de › Minecraft › Switch
+        b.banner(x["banner"])
     for c in x.get("befehle") or []:
         cid = str(c.get("id") or "")[:40] if isinstance(c, dict) else ""
         fertig = _kv_get("xb_fertig", []) or []
