@@ -1,0 +1,546 @@
+"""Xbox-Freund-Bot (25.12.2026): startet MCXboxBroadcast Standalone neben den Discord-Bots und hält ihn am Laufen.
+
+Wer den Xbox-Account des Bots als Freund hat, sieht das Minecraft-Netzwerk in der Freundesliste (Switch, Xbox, PlayStation, Handy).
+Der Bot vermittelt nur, die Spieler verbinden sich danach direkt mit Geyser.
+
+Alles liegt in data/xboxbot/ (nur für den Benutzer des Botservers lesbar, bleibt bei Updates erhalten):
+  java/            eigenes Java (Temurin), Prüfsumme wird geprüft
+  MCXboxBroadcastStandalone.jar  nur von github.com/MCXboxBroadcast/Broadcaster/releases, Prüfsumme wird geprüft
+  config.yml       legt das Programm selbst an, hier werden nur vorhandene Schlüssel geändert
+  cache/           Anmeldung bei Microsoft. Verlässt diesen Ordner nie: nicht ins Protokoll, nicht zur Webseite.
+
+Eingestellt wird auf devsven.de › System › Xbox-Bot. Das Passwort sieht dieser Dienst nie: Angemeldet wird mit einem Code bei Microsoft.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import tarfile
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+import httpx
+
+JAR = "MCXboxBroadcastStandalone.jar"
+REPO = "MCXboxBroadcast/Broadcaster"
+RELEASES = f"https://github.com/{REPO}/releases"
+# Geprüfter Stand, falls die Release-Abfrage beim ersten Mal nicht geht
+FEST = ("167", "a84afe8d8fab85bf5d7ff9ae715f27d6b12f49e5086b99c1716631279088388d")
+JAVA_API = "https://api.adoptium.net/v3/assets/latest/21/hotspot"
+VORGABE = {"autostart": True, "adresse": "amp.devsven.de", "port": 19132, "abfragen": True, "annehmen": True, "einladen": True,
+           "inaktive": False, "updates": True}
+PAUSEN = (5, 15, 30, 60, 120, 300)   # Sekunden bis zum nächsten Versuch nach einem Absturz
+CODE_GILT = 900                      # so lange gilt ein Anmelde-Code bei Microsoft
+CODE_RUNDEN = 4                      # so oft kommt von selbst ein neuer Code, danach erst wieder auf Knopfdruck
+STILL_MAX = 600                      # keine Meldung mehr vom Bot: neu starten
+TAKT = 5.0                           # so oft sieht der Wächter nach
+UPDATE_TAKT = 86400
+LOG_TAGE = 14
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[=>]")
+KOPF = re.compile(r"^>?\s*\[(\d\d:\d\d:\d\d) (\w+)\]\s*(.*)$")
+GEHEIM = re.compile(r"eyJ[\w.-]{10,}|[A-Za-z0-9+/_=.-]{40,}|(?<=[?&])[\w-]+=[^\s&]+")
+ADRESSE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$")
+
+# Meldungen des Programms -> (Art, Text). Unbekannte Warnungen und Fehler kommen gekürzt durch, unbekannte Infos nicht.
+TEXTE = [
+    (r"Added (.+) \(\d+\) as a friend", "ok", "{0} als Freund angenommen"),
+    (r"Sent a friend request to (.+) \(\d+\)", "info", "Freundschaftsanfrage an {0} geschickt"),
+    (r"Removed (.+) \(\d+\) as a friend", "info", "{0} ist kein Freund mehr"),
+    (r"Removing player (.+) \(\d+\) from friends due to inactivity", "info", "{0} wird wegen Inaktivität entfernt"),
+    (r"Relayed bedrock client (.+) \(\d+\) to target server", "ok", "{0} ans Netzwerk weitergeleitet"),
+    (r"Creation of Xbox LIVE session was successful", "ok", "Netzwerk wird Freunden angezeigt"),
+    (r"Friend list full, unable to add (.+) \(\d+\)", "fehler", "Freundesliste voll, {0} passt nicht mehr hinein"),
+    (r"Unable to add (.+) \(\d+\) as a friend due to restrictions", "warn", "{0} kann wegen der eigenen Xbox-Einstellungen nicht Freund werden"),
+    (r"Failed to relay offer from \S+ to \S+: (.+)", "fehler", "Weiterleiten ans Netzwerk ging nicht: {0}"),
+    (r"Auth grant expired", "warn", "Anmeldung abgelaufen, neuer Code nötig"),
+    (r"Re-auth still failed with invalid_grant", "fehler", "Anmeldung abgelehnt. Bitte mit E-Mail und Passwort anmelden, nicht ohne Passwort"),
+    (r"account requiring age verification", "fehler", "Microsoft verlangt eine Altersprüfung für das Konto (xbox.com, dort anmelden)"),
+    (r"'Others can see if you're online' is set to 'Only Me'", "warn",
+     "Freunde sehen das Netzwerk nicht: Beim Bot-Konto steht „Andere können sehen, ob du online bist“ auf „Nur ich“"),
+    (r"Failed to get/refresh auth token|Failed to refresh tokens", "fehler", "Anmeldung bei Microsoft ging nicht"),
+    (r"Connection to websocket lost", "warn", "Verbindung zu Xbox Live verloren, wird neu aufgebaut"),
+]
+STILLE = re.compile(r"Updated session!|Failed to ping server|Change it to 'Everyone'|Successfully authenticated|To sign in, use a web")
+
+
+def melde(text: str) -> None:
+    """Eintrag in der AMP-Konsole (nie Code oder Anmeldedaten)"""
+    print(f"[Xbox-Bot] {text}", flush=True)
+
+
+def ohne_geheimes(text: str) -> str:
+    return GEHEIM.sub("***", text)
+
+
+def einstellungen_sauber(x) -> dict:
+    """Nur bekannte Felder mit gültigen Werten, sonst die Vorgabe."""
+    x = x if isinstance(x, dict) else {}
+    o = {k: (bool(x[k]) if k in x and x[k] is not None else v) if isinstance(v, bool) else v for k, v in VORGABE.items()}
+    a = str(x.get("adresse") or "").strip().lower()
+    if ADRESSE.match(a) and a != "auto":
+        o["adresse"] = a
+    try:
+        p = int(x.get("port") or 0)
+    except (TypeError, ValueError):
+        p = 0
+    if 1 <= p <= 65535:
+        o["port"] = p
+    return o
+
+
+def config_werte(e: dict) -> dict:
+    return {("session", "remote-address"): e["adresse"], ("session", "remote-port"): str(e["port"]), ("session", "query-server"): e["abfragen"],
+            ("friend-sync", "auto-friend"): e["annehmen"], ("friend-sync", "initial-invite"): e["einladen"],
+            ("friend-sync", "expiry", "enabled"): e["inaktive"],
+            ("debug-mode",): False}  # Debug schreibt Anmelde-Tokens der Spieler ins Protokoll
+
+
+def config_setzen(text: str, werte: dict) -> tuple[str, list]:
+    """Ändert nur Werte, die in der config.yml schon stehen. Rückgabe: neuer Text und Schlüssel, die fehlen."""
+    offen, pfad, block, aus = dict(werte), [], None, []
+    for z in text.split("\n"):
+        ein = len(z) - len(z.lstrip(" "))
+        if block is not None and (not z.strip() or ein > block):  # mehrzeiliger Text
+            aus.append(z)
+            continue
+        block = None
+        m = re.match(r"^( *)([\w-]+):(?:\s+(.*))?$", z)
+        if not m:
+            aus.append(z)
+            continue
+        while pfad and pfad[-1][0] >= ein:
+            pfad.pop()
+        pfad.append((ein, m[2]))
+        if re.match(r"^[|>]", m[3] or ""):
+            block = ein
+        k = tuple(p[1] for p in pfad)
+        if k in offen:
+            w = offen.pop(k)
+            z = f"{m[1]}{m[2]}: {('true' if w else 'false') if isinstance(w, bool) else w}"
+        aus.append(z)
+    return "\n".join(aus), [".".join(k) for k in offen]
+
+
+class XboxBot:
+    def __init__(self, ordner: Path, http=None):
+        self.d = Path(ordner)
+        self._http = http or (lambda: httpx.Client(timeout=httpx.Timeout(30.0, read=120.0), follow_redirects=True,
+                                                   headers={"User-Agent": "DevsvenBotserver"}))
+        self._schloss = threading.RLock()
+        self._weck = threading.Event()
+        self._ende = False
+        self._proc = None
+        self._thread = None
+        self._neustart = self._abmelden = self._update = False
+        self._runden = 0
+        self._probelauf = False  # nur zum Anlegen der config.yml, dessen Code gilt nicht
+        self.log: deque = deque(maxlen=60)
+        self.e = einstellungen_sauber(self._json("einstellungen.json"))
+        self.bekannt = (self.d / "einstellungen.json").exists()  # erst nach dem ersten Abgleich mit devsven.de
+        self.soll = self.bekannt and self.e["autostart"]
+        self.zustand, self.fehler = "aus", ""
+        self._leeren()
+        j = self._json("jar.json")
+        self.build, self.sha = str(j.get("build") or ""), str(j.get("sha") or "")
+        self.geprueft = float(j.get("geprueft") or 0)
+        self.gamertag, self.freunde = str(j.get("gamertag") or ""), None
+
+    # ---------------- Hilfen ----------------
+    def _json(self, name: str) -> dict:
+        try:
+            x = json.loads((self.d / name).read_text(encoding="utf-8"))
+            return x if isinstance(x, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _schreiben(self, name: str, text: str) -> None:
+        p = self.d / (name + ".neu")
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(p, self.d / name)
+
+    def _merken(self) -> None:
+        self._schreiben("jar.json", json.dumps({"build": self.build, "sha": self.sha, "geprueft": self.geprueft, "gamertag": self.gamertag}))
+
+    def _leeren(self) -> None:
+        self.seit = 0.0
+        self.netz, self._ping_weg, self.netz_grund = None, False, ""
+        self.code = self.link = ""
+        self.code_t = 0.0
+        self.hinweis = ""
+        self._zuletzt = time.time()
+
+    def _notiz(self, art: str, text: str) -> None:
+        text = ohne_geheimes(" ".join(text.split()))[:240]
+        with self._schloss:
+            if self.log and self.log[-1]["text"] == text:  # gleiche Meldung nur einmal, mit neuer Zeit
+                self.log[-1]["t"] = int(time.time())
+                return
+            self.log.append({"t": int(time.time()), "art": art, "text": text})
+
+    def ordner_sichern(self) -> None:
+        self.d.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.d, 0o700)
+        c = self.d / "cache"
+        if c.is_dir():
+            os.chmod(c, 0o700)
+            for f in c.iterdir():
+                if f.is_file():
+                    os.chmod(f, 0o600)
+
+    # ---------------- Laden: Java und Programm ----------------
+    def _laden(self, c, url: str, ziel: Path, sha: str) -> None:
+        h = hashlib.sha256()
+        teil = ziel.with_name(ziel.name + ".teil")
+        with c.stream("GET", url) as r:
+            r.raise_for_status()
+            with teil.open("wb") as f:
+                for b in r.iter_bytes(1 << 17):
+                    h.update(b)
+                    f.write(b)
+        if not sha or h.hexdigest() != sha.lower():
+            teil.unlink(missing_ok=True)
+            raise RuntimeError(f"Prüfsumme von {ziel.name} stimmt nicht, Datei verworfen")
+        os.replace(teil, ziel)
+
+    def java(self) -> Path:
+        j = self.d / "java" / "bin" / "java"
+        if j.exists():
+            return j
+        arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "aarch64", "arm64": "aarch64"}.get(platform.machine().lower())
+        if not arch:
+            raise RuntimeError(f"Kein Java für diese CPU ({platform.machine()})")
+        self._notiz("info", "Java wird geladen (einmalig, etwa 50 MB)")
+        with self._http() as c:
+            r = c.get(JAVA_API, params={"architecture": arch, "image_type": "jre", "os": "linux", "vendor": "eclipse"})
+            r.raise_for_status()
+            p = r.json()[0]["binary"]["package"]
+            url = str(p["link"])
+            if not url.startswith("https://github.com/adoptium/"):
+                raise RuntimeError("Unerwartete Adresse für Java")
+            tgz = self.d / "java.tgz"
+            self._laden(c, url, tgz, str(p["checksum"]))
+        neu = self.d / "java.neu"
+        shutil.rmtree(neu, ignore_errors=True)
+        with tarfile.open(tgz) as t:
+            t.extractall(neu, filter="data")
+        tgz.unlink()
+        innen = next(x for x in neu.iterdir() if (x / "bin" / "java").exists())
+        shutil.rmtree(self.d / "java", ignore_errors=True)
+        os.replace(innen, self.d / "java")
+        shutil.rmtree(neu, ignore_errors=True)
+        return j
+
+    def _neueste(self, c) -> tuple[str, str]:
+        """(Build, sha256) der neuesten Version laut GitHub"""
+        r = c.get(f"https://api.github.com/repos/{REPO}/releases/latest", headers={"Accept": "application/vnd.github+json"})
+        r.raise_for_status()
+        d = r.json()
+        a = next(x for x in d["assets"] if x["name"] == JAR)
+        tag, dig = str(d["tag_name"]), str(a.get("digest") or "")
+        if not re.match(r"^[\w.-]{1,40}$", tag) or not re.match(r"^sha256:[0-9a-f]{64}$", dig):
+            raise RuntimeError("Release ohne Prüfsumme")
+        return tag, dig[7:]
+
+    def programm(self) -> bool:
+        """Lädt das Programm oder eine neue Version. True, wenn sich etwas geändert hat."""
+        da = (self.d / JAR).exists()
+        faellig = self._update or (self.e["updates"] and time.time() - self.geprueft > UPDATE_TAKT)
+        if da and not faellig:
+            return False
+        hand, self._update = self._update, False
+        with self._http() as c:
+            try:
+                build, sha = self._neueste(c)
+            except Exception as exc:  # noqa: BLE001 - GitHub weg oder zu viele Abfragen: alter Stand bleibt
+                if da:
+                    self.geprueft = time.time() - UPDATE_TAKT + 3600
+                    self._notiz("warn", f"Suche nach neuer Version ging nicht: {exc}")
+                    return False
+                build, sha = FEST
+            self.geprueft = time.time()
+            if da and sha == self.sha:
+                if hand:
+                    self._notiz("ok", f"Build {build} ist die neueste Version")
+                self._merken()
+                return False
+            self._notiz("info", f"Build {build} wird geladen")
+            self._laden(c, f"{RELEASES}/download/{build}/{JAR}", self.d / JAR, sha)
+        self.build, self.sha = build, sha
+        self._merken()
+        return True
+
+    # ---------------- Prozess ----------------
+    def _befehl(self) -> list:
+        return [str(self.java()), "-Xmx256m", "-XX:+UseSerialGC", "-Dterminal.jline=false", "-Dterminal.ansi=false", "-jar", str(self.d / JAR)]
+
+    def _los(self) -> None:
+        umg = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR")}
+        alt = os.umask(0o077)
+        try:
+            p = subprocess.Popen(self._befehl(), cwd=self.d, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 env=umg, text=True, encoding="utf-8", errors="replace", bufsize=1)
+        finally:
+            os.umask(alt)
+        with self._schloss:
+            self._leeren()
+            self._proc = p
+        threading.Thread(target=self._lesen, args=(p,), daemon=True, name="xbox-log").start()
+
+    def _lesen(self, p) -> None:
+        for z in p.stdout:
+            try:
+                if p is self._proc and not self._probelauf:
+                    self.zeile(z)
+            except Exception as exc:  # noqa: BLE001 - eine seltsame Zeile darf das Mitlesen nicht beenden
+                melde(f"Zeile nicht verstanden ({type(exc).__name__})")
+
+    def _aus(self, warten: float = 6.0) -> None:
+        p = self._proc
+        if p is None:
+            return
+        if p.poll() is None:
+            try:
+                p.stdin.write("exit\n")
+                p.stdin.flush()
+            except (OSError, ValueError):
+                pass
+            try:
+                p.wait(warten)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait(5)
+        self._proc = None
+
+    def _einrichten(self) -> None:
+        """config.yml vom Programm selbst anlegen lassen, dann nur vorhandene Werte ändern."""
+        cfg = self.d / "config.yml"
+        if not cfg.exists():
+            self._probelauf = True
+            self._los()
+            bis = time.time() + 60
+            while time.time() < bis and self._proc.poll() is None and not self._ende:
+                if cfg.exists() and "config-version:" in cfg.read_text(encoding="utf-8"):
+                    break
+                time.sleep(0.3)
+            self._aus(2.0)
+            self._probelauf = False
+            if not cfg.exists():
+                raise RuntimeError("Das Programm hat keine config.yml angelegt")
+            self._notiz("info", "config.yml angelegt")
+        neu, fehlt = config_setzen(cfg.read_text(encoding="utf-8"), config_werte(self.e))
+        if fehlt:
+            raise RuntimeError("In der config.yml fehlt: " + ", ".join(fehlt))
+        self._schreiben("config.yml", neu)
+
+    def _logs_aufraeumen(self) -> None:
+        for f in (self.d / "logs").glob("*.log.gz"):
+            if time.time() - f.stat().st_mtime > LOG_TAGE * 86400:
+                f.unlink(missing_ok=True)
+
+    # ---------------- Meldungen des Programms ----------------
+    def zeile(self, roh: str) -> None:
+        z = ANSI.sub("", roh).strip()
+        m = KOPF.match(z)
+        if not m:
+            if self._ping_weg and not self.netz_grund and ("Exception" in z or "Caused by" in z):
+                self.netz_grund = ohne_geheimes(z.split("Exception: ")[-1])[:160]
+            return
+        stufe, t = m[2].upper(), re.sub(r"^(\[[^\]]{1,40}\]\s*)+", "", m[3])
+        self._zuletzt = time.time()
+        with self._schloss:
+            if x := re.search(r"open the page (https://\S+) and enter the code (\S+) to auth", t):
+                self.link = x[1] if re.match(r"^https://(www\.)?(microsoft\.com|login\.live\.com|login\.microsoftonline\.com)/", x[1]) else "https://www.microsoft.com/link"
+                self.code, self.code_t, self.zustand = x[2][:20], time.time(), "anmelden"
+                self._notiz("warn", "Anmeldung nötig, der Code steht oben auf der Seite")
+                melde("Anmeldung nötig. Den Code zeigt devsven.de › System › Xbox-Bot.")
+                return
+            if x := re.search(r"Successfully authenticated as (.+) \(\d+\) with (\d+)/", t):
+                self.gamertag, self.freunde = x[1][:40], int(x[2])
+                self.code = self.link = ""
+                self._runden = 0
+                self._merken()
+                self._notiz("ok", f"Angemeldet als {self.gamertag}")
+                melde(f"Angemeldet als {self.gamertag}.")
+            elif "Failed to ping server" in t:
+                self._ping_weg, self.netz_grund = True, ""
+            elif "Updated session!" in t or "Creation of Xbox LIVE session was successful" in t:
+                netz = None if not self.e["abfragen"] else not self._ping_weg
+                if netz != self.netz and netz is not None:
+                    self._notiz("ok" if netz else "fehler", "Netzwerk erreichbar" if netz else f"Netzwerk nicht erreichbar: {self.netz_grund or 'keine Antwort'}")
+                self.netz, self._ping_weg = netz, False
+                if self.zustand != "angemeldet":
+                    self.zustand, self.fehler, self.seit = "angemeldet", "", time.time()
+            if re.search(r"Added .+ as a friend$", t):
+                self.freunde = (self.freunde or 0) + 1
+            elif re.search(r"Removed .+ as a friend$", t):
+                self.freunde = max(0, (self.freunde or 1) - 1)
+            for muster, art, text in TEXTE:
+                if x := re.search(muster, t):
+                    text = text.format(*x.groups())
+                    self._notiz(art, text)
+                    if "Freunde sehen das Netzwerk nicht" in text:
+                        self.hinweis = text
+                    elif art == "fehler" and self.zustand != "angemeldet":
+                        self.fehler = text
+                    return
+            if stufe in ("WARN", "ERROR", "FATAL") and not STILLE.search(t):
+                self._notiz("warn" if stufe == "WARN" else "fehler", t)
+
+    # ---------------- Wächter ----------------
+    def _warten(self, s: float) -> bool:
+        """True, wenn etwas zu tun ist (Befehl, neue Einstellungen, Ende)"""
+        r = self._weck.wait(s)
+        self._weck.clear()
+        return r
+
+    def _runde(self) -> bool:
+        """Ein Leben des Programms. True = lief ordentlich, False = Absturz (Pause wächst)."""
+        self.zustand, self.fehler = "startet", ""
+        self.ordner_sichern()
+        self._neustart = False
+        if self._abmelden:
+            self._abmelden = False
+            shutil.rmtree(self.d / "cache", ignore_errors=True)
+            self.gamertag, self.freunde = "", None
+            self._merken()
+            self._notiz("info", "Anmeldung gelöscht")
+        self.java()
+        self.programm()
+        self._logs_aufraeumen()
+        self._einrichten()
+        if self._ende or not self.soll:
+            return True
+        t0 = time.time()
+        self._probelauf = False
+        self._los()
+        self._notiz("info", f"Bot gestartet (Build {self.build or '?'})")
+        while True:
+            self._warten(TAKT)
+            if self._ende or not self.soll or self._neustart:
+                return True
+            if self._proc.poll() is not None:
+                self.fehler = self.fehler or f"Das Programm hat sich beendet (Code {self._proc.returncode})"
+                self._notiz("fehler", self.fehler)
+                return time.time() - t0 > 600
+            jetzt = time.time()
+            if self.zustand == "anmelden":
+                if jetzt - self.code_t > CODE_GILT:
+                    self.code = self.link = ""
+                    self._runden += 1
+                    if self._runden >= CODE_RUNDEN:
+                        self.soll, self.zustand, self.fehler = False, "warten", "Kein Code wurde eingegeben. Mit „Neuer Code“ geht es weiter."
+                    return True
+            elif jetzt - self._zuletzt > STILL_MAX or (self.zustand == "startet" and jetzt - t0 > STILL_MAX):
+                self.fehler = self.fehler or "Der Bot meldet sich nicht mehr"
+                self._notiz("fehler", self.fehler + ", Neustart")
+                return False
+            if self.e["updates"] and jetzt - self.geprueft > UPDATE_TAKT or self._update:
+                try:
+                    if self.programm():
+                        self._notiz("info", "Neue Version, Neustart")
+                        return True
+                except Exception as exc:  # noqa: BLE001 - die laufende Version läuft weiter
+                    self.geprueft = jetzt - UPDATE_TAKT + 3600
+                    self._notiz("warn", f"Update ging nicht: {exc}")
+
+    def _lauf(self) -> None:
+        n = 0
+        while not self._ende:
+            if not self.soll:
+                if self.zustand != "warten":
+                    self.zustand = "aus"
+                self._warten(30)
+                continue
+            try:
+                gut = self._runde()
+            except Exception as exc:  # noqa: BLE001 - nie die Discord-Bots stören
+                self.fehler, gut = ohne_geheimes(str(exc) or type(exc).__name__)[:240], False
+                self._notiz("fehler", self.fehler)
+                melde(self.fehler)
+            finally:
+                self._aus(2.0 if self._ende else 6.0)
+                with self._schloss:
+                    self._leeren()
+            n = 0 if gut else n + 1
+            if n and not self._ende:
+                self.zustand = "pause"
+                self._warten(PAUSEN[min(n, len(PAUSEN)) - 1])
+
+    # ---------------- Bedienen ----------------
+    def starten(self) -> None:
+        self.ordner_sichern()
+        self._thread = threading.Thread(target=self._lauf, daemon=True, name="xbox-bot")
+        self._thread.start()
+
+    def einstellen(self, x) -> bool:
+        """Einstellungen von devsven.de. True, wenn sich etwas geändert hat (der Bot startet dann neu)."""
+        e = einstellungen_sauber(x)
+        if self.bekannt and e == self.e:
+            return False
+        erstes, alt, self.e = not self.bekannt, self.e, e
+        self.bekannt = True
+        self._schreiben("einstellungen.json", json.dumps(e))
+        if erstes:
+            self.soll = e["autostart"]
+            self._weck.set()
+        elif config_werte(alt) != config_werte(e):
+            self._neustart = True
+            self._notiz("info", "Neue Einstellungen übernommen")
+            self._weck.set()
+        return True
+
+    def befehl(self, aktion: str) -> bool:
+        if aktion == "stop":
+            self.soll = False
+            self._notiz("info", "Bot angehalten")
+        elif aktion in ("start", "neustart", "neu_anmelden"):
+            self._abmelden = self._abmelden or aktion == "neu_anmelden"
+            self._runden, self._neustart, self.soll = 0, True, True
+            if self.zustand == "warten":
+                self.zustand = "startet"
+        elif aktion == "update":
+            self._update = True
+        else:
+            return False
+        self._weck.set()
+        return True
+
+    def beenden(self) -> None:
+        """Botserver geht aus: Programm mitnehmen, ohne lange aufzuhalten."""
+        self._ende = True
+        self._weck.set()
+
+    def toeten(self, warten: float = 2.5) -> None:
+        self.beenden()
+        if self._thread is not None:
+            self._thread.join(warten)
+        p = self._proc
+        if p is not None and p.poll() is None:
+            p.kill()
+
+    def stand(self) -> dict:
+        """Für devsven.de und die Konsole: nie Anmeldedaten, der Code nur solange er gebraucht wird."""
+        with self._schloss:
+            return {"zustand": self.zustand, "soll": self.soll, "fehler": self.fehler, "hinweis": self.hinweis, "gamertag": self.gamertag,
+                    "freunde": self.freunde, "netz": self.netz, "netz_grund": "" if self.netz is not False else self.netz_grund, "seit": int(self.seit),
+                    "build": self.build, "code": self.code, "link": self.link, "code_bis": int(self.code_t + CODE_GILT) if self.code else 0,
+                    "log": list(self.log)[-40:]}
+
+
+def text(s: dict) -> str:
+    """Eine Zeile für die AMP-Konsole"""
+    z = s["zustand"]
+    if z == "angemeldet":
+        return f"angemeldet als {s['gamertag']}" + {True: ", Netzwerk erreichbar", False: ", Netzwerk nicht erreichbar"}.get(s["netz"], "")
+    return {"aus": "aus", "startet": "startet", "anmelden": "wartet auf Anmeldung (Code auf devsven.de › System › Xbox-Bot)",
+            "warten": "wartet auf neuen Code (devsven.de › System › Xbox-Bot)"}.get(z, z) + (f": {s['fehler']}" if s["fehler"] and z == "pause" else "")

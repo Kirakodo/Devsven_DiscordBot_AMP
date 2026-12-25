@@ -44,6 +44,15 @@ die Abfragen einige Sekunden und schickt sie als einen Aufruf an devsven.de. Ist
 - Prüfen: AMP-Konsole `status`. Dort erscheinen auch von selbst Einträge mit `[Brücke]`: neue und verschwundene Server, Ausfälle der Webseite, alle 5 Minuten eine Zusammenfassung.
 - Anderer Port oder aus (`0`): Umgebungsvariable `DCB_MC_PORT`.
 
+## Xbox-Freund-Bot
+
+Startet [MCXboxBroadcast Standalone](https://github.com/MCXboxBroadcast/Broadcaster/releases) neben den Discord-Bots (`server/xbox_bot.py`).
+Wer das Xbox-Konto des Bots als Freund hat, sieht das Minecraft-Netzwerk in der Freundesliste, auch auf der Nintendo Switch.
+
+- Einstellen, anmelden, starten, stoppen: devsven.de → Interface → System → Xbox-Bot. AMP-Konsole: `xbox start`, `xbox stop`, `xbox neustart`, `status`.
+- Alles liegt in `data/xboxbot/` (eigenes Java, Programm, `config.yml`). `cache/` ist die Anmeldung bei Microsoft: nie weitergeben.
+- Java und Programm werden nur mit passender Prüfsumme benutzt. Nach einem Absturz oder Neustart läuft der Bot von selbst wieder an.
+
 ## Bedienen
 
 - **Jarvis:** Fenster Discord-Bots wie gewohnt, oder per Sprache („Spiel Get Lucky im Discord“, „Wie geht es dem Botserver?“).
