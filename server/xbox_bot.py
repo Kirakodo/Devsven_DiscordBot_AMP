@@ -43,6 +43,17 @@ STILL_MAX = 600                      # keine Meldung mehr vom Bot: neu starten
 TAKT = 5.0                           # so oft sieht der Wächter nach
 UPDATE_TAKT = 86400
 LOG_TAGE = 14
+ANFRAGEN_TAKT = 60                   # so oft wird nach offenen Freundschaftsanfragen gesehen
+ANFRAGEN = "https://peoplehub.xboxlive.com/users/me/people/friendrequests(received)"
+FREUND = "https://social.xboxlive.com/users/me/people/friends/v2/xuid({})"
+# Warum Microsoft eine Anmeldung ablehnt: steht in den Zeilen nach „Failed to get/refresh auth token“
+ANMELDE_GRUND = [
+    (r"XO_E_ACCOUNT_CREATION_REQUIRED|doesn't have an Xbox profile|2148916233", "Das Konto hat noch kein Xbox-Profil. Bitte auf xbox.com anmelden und einen Gamertag anlegen"),
+    (r"TERMS_OF_USE_NOT_ACCEPTED|Terms of Service|2148916234", "Das Konto hat die Xbox-Bedingungen noch nicht bestätigt. Bitte einmal auf xbox.com anmelden"),
+    (r"AGE_VERIFICATION|proof of age|2148916236", "Microsoft verlangt eine Altersprüfung für das Konto (xbox.com, dort anmelden)"),
+    (r"CHILD_NOT_IN_FAMILY|is a child|2148916238", "Das Konto ist ein Kinderkonto und braucht eine Familiengruppe bei Microsoft"),
+    (r"ENFORCEMENT_BAN|was banned by Xbox|2148916227", "Das Konto ist bei Xbox gesperrt"),
+]
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b[=>]")
 KOPF = re.compile(r"^>?\s*\[(\d\d:\d\d:\d\d) (\w+)\]\s*(.*)$")
@@ -178,6 +189,10 @@ class XboxBot:
         self.code_t = 0.0
         self.hinweis = ""
         self._zuletzt = time.time()
+        self._login_weg = False
+        self._anfragen_t = time.time()  # erste eigene Abfrage nach einer Minute, dann war das Programm schon dran
+        self._gesehen: set = set()      # Anfragen, die das Programm liegen gelassen hat
+        self._gesperrt: dict = {}       # xuid -> bis wann nicht noch einmal versuchen
 
     def _notiz(self, art: str, text: str) -> None:
         text = ohne_geheimes(" ".join(text.split()))[:240]
@@ -352,11 +367,18 @@ class XboxBot:
         z = ANSI.sub("", roh).strip()
         m = KOPF.match(z)
         if not m:
+            if self._login_weg:
+                grund = next((t for muster, t in ANMELDE_GRUND if re.search(muster, z)), "")
+                if grund:
+                    self._login_weg, self.fehler = False, grund
+                    self._notiz("fehler", grund)
+                return
             if self._ping_weg and not self.netz_grund and ("Exception" in z or "Caused by" in z):
                 self.netz_grund = ohne_geheimes(z.split("Exception: ")[-1])[:160]
             return
         stufe, t = m[2].upper(), re.sub(r"^(\[[^\]]{1,40}\]\s*)+", "", m[3])
         self._zuletzt = time.time()
+        self._login_weg = "Failed to get/refresh auth token" in t
         with self._schloss:
             if x := re.search(r"open the page (https://\S+) and enter the code (\S+) to auth", t):
                 self.link = x[1] if re.match(r"^https://(www\.)?(microsoft\.com|login\.live\.com|login\.microsoftonline\.com)/", x[1]) else "https://www.microsoft.com/link"
@@ -395,6 +417,57 @@ class XboxBot:
                     return
             if stufe in ("WARN", "ERROR", "FATAL") and not STILLE.search(t):
                 self._notiz("warn" if stufe == "WARN" else "fehler", t)
+
+    # ---------------- Freundschaftsanfragen ----------------
+    def anfragen(self) -> None:
+        """Nimmt Anfragen an, die das Programm liegen lässt, und meldet, wenn Xbox ablehnt (das Programm verschweigt das)."""
+        x = self._json("cache/cache.json").get("xboxLiveXstsToken")
+        if not isinstance(x, dict) or not x.get("token") or float(x.get("expireTimeMs") or 0) / 1000 < time.time() + 30:
+            return  # das Programm holt gleich eine frische Anmeldung
+        kopf = {"Authorization": f"XBL3.0 x={x.get('userHash')};{x['token']}", "x-xbl-contract-version": "7", "Accept-Language": "en-GB"}
+        with self._http() as c:
+            r = c.get(ANFRAGEN, headers=kopf, timeout=15)
+            if r.status_code == 429:
+                self._anfragen_t = time.time() + self._spaeter(r)
+                return
+            if r.status_code != 200:
+                self._notiz("warn", f"Freundschaftsanfragen lassen sich nicht abrufen: Xbox meldet {self._xbox_fehler(r)}")
+                return
+            j = r.json()
+            leute = {str(p.get("xuid")): str(p.get("gamertag") or "Unbekannt")[:40] for p in j.get("people") or [] if isinstance(p, dict)}
+            summe = j.get("friendRequestSummary")
+            zahl = max([v for v in summe.values() if type(v) is int], default=0) if isinstance(summe, dict) else 0
+            if zahl and not leute:
+                self._notiz("warn", f"Xbox hält {zahl} Freundschaftsanfrage(n) zurück, bitte mit dem Bot-Konto auf play.xbox.com annehmen")
+            # xuid >> 52 == 1 sind Gastkonten (geteilter Bildschirm)
+            leute = {k: v for k, v in leute.items() if k.isascii() and k.isdigit() and int(k) >> 52 != 1}
+            offen = {k: v for k, v in leute.items() if k in self._gesehen and self._gesperrt.get(k, 0) < time.time()}
+            self._gesehen = set(leute)
+            for xuid, name in offen.items():
+                r = c.put(FREUND.format(xuid), headers={"Authorization": kopf["Authorization"]}, timeout=15)
+                if r.status_code == 429:
+                    self._anfragen_t = time.time() + self._spaeter(r)
+                    return
+                if r.status_code == 200 and r.json().get("isFriend"):
+                    self.freunde = (self.freunde or 0) + 1
+                    self._notiz("ok", f"{name} als Freund angenommen")
+                    continue
+                self._gesperrt[xuid] = time.time() + 3600
+                self._notiz("warn", f"{name} ließ sich nicht annehmen: Xbox meldet {self._xbox_fehler(r)}")
+
+    @staticmethod
+    def _spaeter(r) -> int:
+        w = r.headers.get("Retry-After", "")
+        return min(3600, int(w)) if w.isascii() and w.isdigit() else 300
+
+    @staticmethod
+    def _xbox_fehler(r) -> str:
+        try:
+            j = r.json()
+            zusatz = f"{j.get('code') or ''} {j.get('description') or ''}".strip()
+        except (ValueError, AttributeError):
+            zusatz = ""
+        return f"{r.status_code}" + (f" ({zusatz[:140]})" if zusatz else "")
 
     # ---------------- Wächter ----------------
     def _warten(self, s: float) -> bool:
@@ -444,6 +517,12 @@ class XboxBot:
                 self.fehler = self.fehler or "Der Bot meldet sich nicht mehr"
                 self._notiz("fehler", self.fehler + ", Neustart")
                 return False
+            if self.zustand == "angemeldet" and self.e["annehmen"] and jetzt - self._anfragen_t > ANFRAGEN_TAKT:
+                self._anfragen_t = jetzt
+                try:
+                    self.anfragen()
+                except Exception as exc:  # noqa: BLE001 - Xbox nicht erreichbar: der Bot läuft weiter
+                    self._notiz("warn", f"Freundschaftsanfragen lassen sich nicht abrufen ({type(exc).__name__})")
             if self.e["updates"] and jetzt - self.geprueft > UPDATE_TAKT or self._update:
                 try:
                     if self.programm():

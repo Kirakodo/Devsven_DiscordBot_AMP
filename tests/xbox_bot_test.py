@@ -79,6 +79,10 @@ if not Path("config.yml").exists():
     Path("config.yml").write_text({CONFIG!r})
 def z(s, stufe="INFO"): print(f"[12:00:00 {{stufe}}] \\x1b[36m{{s}}\\x1b[m", flush=True)
 Path("laeufe").open("a").write("x")
+if Path("kein_profil").exists():
+    z("[Primary Session] [Auth] Failed to get/refresh auth token", "ERROR")
+    print("net.raphimc.minecraftauth.xbl.exception.XblRequestException: status 401, XO_E_ACCOUNT_CREATION_REQUIRED: Your account doesn't have an Xbox profile.", flush=True)
+    sys.exit(1)
 z("Starting MCXboxBroadcast Standalone build 167 (git) for Bedrock 1.26.70 (2259)")
 def ende():
     for l in sys.stdin:
@@ -89,7 +93,7 @@ c = Path("cache/cache.json")
 if not c.exists():
     z("[Primary Session] [Auth] To sign in, use a web browser to open the page https://www.microsoft.com/link and enter the code ABCD1234 to authenticate.")
     while not Path("angemeldet").exists(): time.sleep(0.05)
-    c.parent.mkdir(exist_ok=True); c.write_text("{TOKEN}")
+    c.parent.mkdir(exist_ok=True); c.write_text('{{"xboxLiveXstsToken": {{"expireTimeMs": 99999999999999, "token": "{TOKEN}", "userHash": "77"}}}}')
 z("[Primary Session] Successfully authenticated as Test Bot (2535400000000000) with 3/1000 friends")
 z("[Primary Session] Creation of Xbox LIVE session was successful!")
 z("[Primary Session] Failed to get auth header {TOKEN}", "ERROR")
@@ -113,12 +117,27 @@ def java_tgz() -> bytes:
 
 
 JAVA, PROG = java_tgz(), b"programm 167"
-netz = {"java_sha": "0" * 64, "digest": "sha256:" + hashlib.sha256(PROG).hexdigest(), "tag": "167", "prog": PROG, "geholt": []}
+netz = {"java_sha": "0" * 64, "digest": "sha256:" + hashlib.sha256(PROG).hexdigest(), "tag": "167", "prog": PROG, "geholt": [],
+        "xbox": {"status": 200, "offen": {}, "nein": set(), "put": [], "kopf": ""}}
 
 
 def antwort(r: httpx.Request) -> httpx.Response:
     u = str(r.url)
     netz["geholt"].append(u)
+    if "xboxlive.com" in u:
+        x = netz["xbox"]
+        x["kopf"] = r.headers.get("Authorization")
+        if r.method == "GET":
+            if x["status"] != 200:
+                return httpx.Response(x["status"], json={"code": 1049, "description": f"Not allowed {TOKEN}"})
+            return httpx.Response(200, json={"people": [{"xuid": k, "gamertag": v} for k, v in x["offen"].items()],
+                                             "friendRequestSummary": {"friendRequestsReceivedCount": x.get("zurueck", 0)}})
+        xuid = u.split("xuid(")[1].rstrip(")")
+        x["put"].append(xuid)
+        if xuid in x["nein"]:
+            return httpx.Response(400, json={"code": 1011, "description": "The requested friend operation was forbidden."})
+        x["offen"].pop(xuid, None)
+        return httpx.Response(200, json={"isFriend": True})
     if u.startswith(xb.JAVA_API):
         return httpx.Response(200, json=[{"binary": {"package": {"link": "https://github.com/adoptium/x/jre.tar.gz", "checksum": netz["java_sha"]}}}])
     if "adoptium" in u:
@@ -171,6 +190,25 @@ def main():
     check(any("Beispiel Freund als Freund angenommen" in x["text"] for x in s["log"]), "Protokoll auf Deutsch")
     check(all(stat.S_IMODE(os.stat(d / p).st_mode) == m for p, m in ((".", 0o700), ("cache/cache.json", 0o600), ("config.yml", 0o600), ("einstellungen.json", 0o600))), "Ordner und Anmeldung nur für den Botserver lesbar")
 
+    # ---------- Freundschaftsanfragen, die das Programm liegen lässt ----------
+    x, xb.ANFRAGEN_TAKT = netz["xbox"], 0.3
+    hat = lambda t: any(t in y["text"] for y in b.stand()["log"])  # noqa: E731
+    x["nein"].add("2535400000000003")
+    x["offen"].update({"2535400000000002": "Kirakodo", "2535400000000003": "Gesperrt", str((1 << 52) + 5): "Gast", "../x": "Böse"})
+    check(bis(lambda: hat("Kirakodo als Freund angenommen")) and b.stand()["freunde"] == 5, "Liegen gelassene Anfrage wird angenommen")
+    check(x["kopf"] == f"XBL3.0 x=77;{TOKEN}", "Mit der Anmeldung des Bots")
+    check(bis(lambda: hat("Gesperrt ließ sich nicht annehmen: Xbox meldet 400 (1011")), "Ablehnung durch Xbox steht im Protokoll")
+    time.sleep(1.5)
+    check(sorted(x["put"]) == ["2535400000000002", "2535400000000003"], f"Jede Anfrage nur einmal, keine Gastkonten, nichts Fremdes: {x['put']}")
+    x["status"] = 403
+    check(bis(lambda: hat("nicht abrufen: Xbox meldet 403 (1049")) and "eyJ" not in json.dumps(b.stand()), "Fehler beim Abrufen wird gemeldet, ohne Anmeldedaten")
+    x["status"], alt = 200, b._proc.pid
+    check(b.stand()["zustand"] == "angemeldet" and b._proc.pid == alt, "Bot läuft dabei weiter")
+    x["offen"].clear()
+    x["zurueck"] = 1
+    check(bis(lambda: hat("Xbox hält 1 Freundschaftsanfrage(n) zurück")), "Zurückgehaltene Anfragen werden gemeldet")
+    x["zurueck"] = 0
+
     # ---------- Netzwerk weg, Absturz, Einstellungen, Stop ----------
     (d / "weg").touch()
     check(bis(lambda: b.stand()["netz"] is False and "could not be reached" in b.stand()["netz_grund"]), f"Netzwerk weg wird gemeldet: {b.stand()['netz_grund']}")
@@ -183,6 +221,14 @@ def main():
     check(not b.einstellen({"adresse": "amp.devsven.de", "port": 19132}) and b._proc.pid == alt, "Gleiche Einstellungen: kein Neustart")
     b.einstellen({"adresse": "amp.devsven.de", "port": 19133, "annehmen": False})
     check(bis(lambda: b._proc is not None and b._proc.pid != alt and b.stand()["zustand"] == "angemeldet") and "remote-port: 19133" in (d / "config.yml").read_text() and "auto-friend: false" in (d / "config.yml").read_text(), "Neue Einstellungen: übernommen und neu gestartet")
+    n = len(netz["geholt"])
+    time.sleep(1)
+    check(not any("xboxlive" in u for u in netz["geholt"][n:]), "Annehmen ausgeschaltet: keine Abfrage")
+    (d / "kein_profil").touch()
+    b.befehl("neustart")
+    check(bis(lambda: "noch kein Xbox-Profil" in b.stand()["fehler"]), f"Grund der abgelehnten Anmeldung steht da: {b.stand()['fehler']}")
+    (d / "kein_profil").unlink()
+    check(bis(lambda: b.stand()["zustand"] == "angemeldet"), "Danach wieder angemeldet")
     b.befehl("stop")
     check(bis(lambda: b.stand()["zustand"] == "aus" and b._proc is None), "Stop")
     check(not b.befehl("dumpsession") and not b.befehl(""), "Unbekannte Befehle abgelehnt")
