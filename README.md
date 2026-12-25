@@ -52,6 +52,7 @@ Wer das Xbox-Konto des Bots als Freund hat, sieht das Minecraft-Netzwerk in der 
 - Einstellen, anmelden, starten, stoppen: devsven.de → Interface → System → Xbox-Bot. AMP-Konsole: `xbox start`, `xbox stop`, `xbox neustart`, `status`.
 - Alles liegt in `data/xboxbot/` (eigenes Java, Programm, `config.yml`). `cache/` ist die Anmeldung bei Microsoft: nie weitergeben.
 - Freundschaftsanfragen, die das Programm liegen lässt, nimmt der Botserver nach etwa zwei Minuten selbst an. Lehnt Xbox ab, steht der Grund im Protokoll der Seite.
+- Banner auf der Profilseite des Bot-Kontos: devsven.de → Interface → Minecraft → Switch. Ein neues Bild startet nur den Xbox-Bot neu.
 - Java und Programm werden nur mit passender Prüfsumme benutzt. Nach einem Absturz oder Neustart läuft der Bot von selbst wieder an.
 
 ## Bedienen

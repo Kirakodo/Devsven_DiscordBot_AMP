@@ -7,6 +7,7 @@ Alles liegt in data/xboxbot/ (nur für den Benutzer des Botservers lesbar, bleib
   java/            eigenes Java (Temurin), Prüfsumme wird geprüft
   MCXboxBroadcastStandalone.jar  nur von github.com/MCXboxBroadcast/Broadcaster/releases, Prüfsumme wird geprüft
   config.yml       legt das Programm selbst an, hier werden nur vorhandene Schlüssel geändert
+  screenshot.jpg   Banner auf der Profilseite des Kontos (devsven.de › Minecraft › Switch), das Programm liest ihn nur beim Start
   cache/           Anmeldung bei Microsoft. Verlässt diesen Ordner nie: nicht ins Protokoll, nicht zur Webseite.
 
 Eingestellt wird auf devsven.de › System › Xbox-Bot. Das Passwort sieht dieser Dienst nie: Angemeldet wird mit einem Code bei Microsoft.
@@ -48,6 +49,9 @@ STILL_MAX = 600                      # keine Meldung mehr vom Bot: neu starten
 TAKT = 5.0                           # so oft sieht der Wächter nach
 UPDATE_TAKT = 86400
 LOG_TAGE = 14
+BANNER_URL = "https://devsven.de/style/interface/minecraft-pakete/"
+BANNER_MAX = 3_000_000
+BANNER_WIEDER = 300                  # Banner ließ sich nicht holen: so lange warten
 ANFRAGEN_TAKT = 60                   # so oft wird nach offenen Freundschaftsanfragen gesehen
 ANFRAGEN = "https://peoplehub.xboxlive.com/users/me/people/friendrequests(received)"
 FREUNDE = "https://peoplehub.xboxlive.com/users/me/people/friends"
@@ -83,6 +87,9 @@ TEXTE = [
     (r"'Others can see if you're online' is set to 'Only Me'", "warn",
      "Freunde sehen das Netzwerk nicht: Beim Bot-Konto steht „Andere können sehen, ob du online bist“ auf „Nur ich“"),
     (r"Failed to get/refresh auth token|Failed to refresh tokens", "fehler", "Anmeldung bei Microsoft ging nicht"),
+    (r"Successfully set showcase image", "ok", "Banner auf der Profilseite gesetzt"),
+    (r"Unable to set showcase image, you are likely being rate limited", "warn", "Banner nicht gesetzt: Xbox lässt gerade keine weiteren Bilder zu"),
+    (r"Failed to upload and set featured gallery image:? ?(.*)", "warn", "Banner nicht gesetzt: {0}"),
     (r"Connection to websocket lost", "warn", "Verbindung zu Xbox Live verloren, wird neu aufgebaut"),
 ]
 STILLE = re.compile(r"Updated session!|Failed to ping server|Change it to 'Everyone'|Successfully authenticated|To sign in, use a web")
@@ -182,6 +189,11 @@ class XboxBot:
         self.build, self.sha = str(j.get("build") or ""), str(j.get("sha") or "")
         self.geprueft = float(j.get("geprueft") or 0)
         self.gamertag, self.freunde = str(j.get("gamertag") or ""), None
+        b = self._json("banner.json")
+        da = (self.d / "screenshot.jpg").exists()
+        self.banner_ist, self.banner_lage = (str(b.get("sha") or ""), str(b.get("lage") or "")) if da else ("", "")
+        self._banner_soll: dict = {}
+        self._banner_t = 0.0
 
     # ---------------- Hilfen ----------------
     def _json(self, name: str) -> dict:
@@ -197,6 +209,10 @@ class XboxBot:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
         os.replace(p, self.d / name)
+
+    def _banner_merken(self, lage: str) -> None:
+        self.banner_lage = lage
+        self._schreiben("banner.json", json.dumps({"sha": self.banner_ist, "lage": lage}))
 
     def _merken(self) -> None:
         self._schreiben("jar.json", json.dumps({"build": self.build, "sha": self.sha, "geprueft": self.geprueft, "gamertag": self.gamertag}))
@@ -313,6 +329,42 @@ class XboxBot:
         self._merken()
         return True
 
+    # ---------------- Banner ----------------
+    def banner(self, x) -> bool:
+        """Banner von devsven.de {url, sha256}. Geholt wird er im eigenen Thread, True = es gibt einen neuen."""
+        url, sha = str(x.get("url") or "") if isinstance(x, dict) else "", str(x.get("sha256") or "") if isinstance(x, dict) else ""
+        if not re.match(r"^[0-9a-f]{64}$", sha) or not re.match(r"^" + re.escape(BANNER_URL) + r"[a-z0-9-]+\.jpg$", url):
+            return False
+        if sha == self._banner_soll.get("sha", self.banner_ist):
+            return False
+        self._banner_soll, self._banner_t = {"url": url, "sha": sha}, 0.0
+        self._weck.set()
+        return True
+
+    def _banner_holen(self) -> bool:
+        """True, wenn ein neuer Banner bereitliegt. Klappt es nicht, bleibt der alte und der Bot läuft weiter."""
+        soll = self._banner_soll
+        if not soll or soll["sha"] == self.banner_ist or time.time() < self._banner_t:
+            return False
+        self._banner_t = time.time() + BANNER_WIEDER
+        try:
+            with self._http() as c:
+                r = c.get(soll["url"], timeout=30)
+                r.raise_for_status()
+                b = r.content
+            if len(b) > BANNER_MAX or not b.startswith(b"\xff\xd8\xff") or hashlib.sha256(b).hexdigest() != soll["sha"]:
+                raise RuntimeError("Datei ist nicht das erwartete Bild")
+            neu = self.d / "screenshot.jpg.neu"
+            neu.write_bytes(b)
+            os.replace(neu, self.d / "screenshot.jpg")
+        except Exception as exc:  # noqa: BLE001 - ohne Banner geht alles andere weiter
+            self._notiz("warn", f"Banner ließ sich nicht holen: {exc}")
+            return False
+        self.banner_ist = soll["sha"]
+        self._banner_merken("geladen")
+        self._notiz("info", "Neuer Banner geladen")
+        return True
+
     # ---------------- Prozess ----------------
     def _befehl(self) -> list:
         return [str(self.java()), "-Xmx256m", "-XX:+UseSerialGC", "-Dterminal.jline=false", "-Dterminal.ansi=false", "-jar", str(self.d / JAR)]
@@ -425,6 +477,10 @@ class XboxBot:
                 self.freunde = (self.freunde or 0) + 1
             elif re.search(r"Removed .+ as a friend$", t):
                 self.freunde = max(0, (self.freunde or 1) - 1)
+            if self.banner_ist and re.search(r"Successfully set showcase image|Showcase image is already set", t):
+                self._banner_merken("ok")
+            elif self.banner_ist and re.search(r"Unable to set showcase image|Failed to upload and set featured gallery image", t):
+                self._banner_merken("fehler")
             for muster, art, text in TEXTE:
                 if x := re.search(muster, t):
                     text = text.format(*x.groups())
@@ -521,6 +577,7 @@ class XboxBot:
         self.programm()
         self._logs_aufraeumen()
         self._einrichten()
+        self._banner_holen()
         if self._ende or not self.soll:
             return True
         t0 = time.time()
@@ -536,6 +593,8 @@ class XboxBot:
                 self._notiz("fehler", self.fehler)
                 return time.time() - t0 > 600
             jetzt = time.time()
+            if self.zustand == "angemeldet" and self._banner_holen():
+                return True  # Neustart nur des Xbox-Bots, das Programm setzt den Banner beim Start
             if self.zustand == "anmelden":
                 if jetzt - self.code_t > CODE_GILT:
                     self.code = self.link = ""
@@ -642,7 +701,7 @@ class XboxBot:
         with self._schloss:
             return {"zustand": self.zustand, "soll": self.soll, "fehler": self.fehler, "hinweis": self.hinweis, "gamertag": self.gamertag,
                     "freunde": self.freunde, "netz": self.netz, "netz_grund": "" if self.netz is not False else self.netz_grund, "seit": int(self.seit),
-                    "build": self.build, "code": self.code, "link": self.link, "code_bis": int(self.code_t + CODE_GILT) if self.code else 0,
+                    "banner": self.banner_ist, "banner_lage": self.banner_lage, "build": self.build, "code": self.code, "link": self.link, "code_bis": int(self.code_t + CODE_GILT) if self.code else 0,
                     "log": list(self.log)[-40:]}
 
 
