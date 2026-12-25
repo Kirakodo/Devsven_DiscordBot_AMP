@@ -2,12 +2,14 @@
 keine Anmeldedaten nach außen. Statt Java läuft ein kleines Ersatzprogramm. Kein Netz nötig. Aufruf: python tests/xbox_bot_test.py
 """
 import asyncio
+import base64
 import hashlib
 import io
 import json
 import os
 import shutil
 import stat
+import struct
 import sys
 import tarfile
 import tempfile
@@ -15,6 +17,10 @@ import time
 from pathlib import Path
 
 import httpx
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 
 ROOT = Path(__file__).resolve().parent.parent
 tmp = Path(tempfile.mkdtemp(prefix="hud-xb-"))
@@ -29,6 +35,8 @@ import _jarvis_attrappe  # noqa: E402
 import xbox_bot as xb  # noqa: E402
 _jarvis_attrappe.einbauen(h)
 fehler = []
+SCHLUESSEL = ec.generate_private_key(ec.SECP256R1())
+GERAET = base64.b64encode(SCHLUESSEL.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())).decode()
 TOKEN = "eyJhbGciOiJSUzI1NiJ9.geheimesToken0123456789abcdefghijklmnop"
 
 
@@ -93,7 +101,7 @@ c = Path("cache/cache.json")
 if not c.exists():
     z("[Primary Session] [Auth] To sign in, use a web browser to open the page https://www.microsoft.com/link and enter the code ABCD1234 to authenticate.")
     while not Path("angemeldet").exists(): time.sleep(0.05)
-    c.parent.mkdir(exist_ok=True); c.write_text('{{"xboxLiveXstsToken": {{"expireTimeMs": 99999999999999, "token": "{TOKEN}", "userHash": "77"}}}}')
+    c.parent.mkdir(exist_ok=True); c.write_text('{{"xboxLiveXstsToken": {{"expireTimeMs": 99999999999999, "token": "{TOKEN}", "userHash": "77"}}, "deviceKeyPair": {{"algorithm": "EC", "privateKey": "{GERAET}"}}}}')
 z("[Primary Session] Successfully authenticated as Test Bot (2535400000000000) with 3/1000 friends")
 z("[Primary Session] Creation of Xbox LIVE session was successful!")
 z("[Primary Session] Failed to get auth header {TOKEN}", "ERROR")
@@ -121,14 +129,29 @@ netz = {"java_sha": "0" * 64, "digest": "sha256:" + hashlib.sha256(PROG).hexdige
         "xbox": {"status": 200, "offen": {}, "nein": set(), "put": [], "kopf": ""}}
 
 
+def unterschrift_stimmt(r: httpx.Request) -> bool:
+    """Prüft die Unterschrift so, wie Xbox es tut (Aufbau aus MinecraftAuth SignedXblPostRequest)"""
+    b = base64.b64decode(r.headers.get("Signature", ""))
+    if len(b) != 76 or b[:4] != b"\0\0\0\1" or abs(struct.unpack(">q", b[4:12])[0] / 1e7 - 11644473600 - time.time()) > 5:
+        return False
+    daten = b[:4] + b"\0" + b[4:12] + b"\0" + b"\0".join([r.method.encode(), r.url.raw_path, r.headers["Authorization"].encode(), b"", b""])
+    try:
+        SCHLUESSEL.public_key().verify(encode_dss_signature(int.from_bytes(b[12:44], "big"), int.from_bytes(b[44:], "big")), daten, ec.ECDSA(hashes.SHA256()))
+    except InvalidSignature:
+        return False
+    return True
+
+
 def antwort(r: httpx.Request) -> httpx.Response:
     u = str(r.url)
     netz["geholt"].append(u)
     if "xboxlive.com" in u:
         x = netz["xbox"]
         x["kopf"] = r.headers.get("Authorization")
+        if not unterschrift_stimmt(r) or x["status"] == 401 and "friendrequests" in u:
+            return httpx.Response(401, headers={"WWW-Authenticate": "Token realm='xboxlive.com', error='signature_required', Token realm='x', error='signature_required'"})
         if r.method == "GET":
-            if x["status"] != 200:
+            if x["status"] not in (200, 401):
                 return httpx.Response(x["status"], json={"code": 1049, "description": f"Not allowed {TOKEN}"})
             return httpx.Response(200, json={"people": [{"xuid": k, "gamertag": v} for k, v in x["offen"].items()],
                                              "friendRequestSummary": {"friendRequestsReceivedCount": x.get("zurueck", 0)}})
@@ -202,6 +225,8 @@ def main():
     check(sorted(x["put"]) == ["2535400000000002", "2535400000000003"], f"Jede Anfrage nur einmal, keine Gastkonten, nichts Fremdes: {x['put']}")
     x["status"] = 403
     check(bis(lambda: hat("nicht abrufen: Xbox meldet 403 (1049")) and "eyJ" not in json.dumps(b.stand()), "Fehler beim Abrufen wird gemeldet, ohne Anmeldedaten")
+    x["status"] = 401
+    check(bis(lambda: hat("Xbox meldet 401 (signature_required), Freundesliste 200")), "Bei 401 steht der Grund da, und ob die Freundesliste geht")
     x["status"], alt = 200, b._proc.pid
     check(b.stand()["zustand"] == "angemeldet" and b._proc.pid == alt, "Bot läuft dabei weiter")
     x["offen"].clear()
