@@ -13,12 +13,14 @@ Eingestellt wird auf devsven.de › System › Xbox-Bot. Das Passwort sieht dies
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
 import platform
 import re
 import shutil
+import struct
 import subprocess
 import tarfile
 import threading
@@ -27,6 +29,9 @@ from collections import deque
 from pathlib import Path
 
 import httpx
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 JAR = "MCXboxBroadcastStandalone.jar"
 REPO = "MCXboxBroadcast/Broadcaster"
@@ -45,6 +50,7 @@ UPDATE_TAKT = 86400
 LOG_TAGE = 14
 ANFRAGEN_TAKT = 60                   # so oft wird nach offenen Freundschaftsanfragen gesehen
 ANFRAGEN = "https://peoplehub.xboxlive.com/users/me/people/friendrequests(received)"
+FREUNDE = "https://peoplehub.xboxlive.com/users/me/people/friends"
 FREUND = "https://social.xboxlive.com/users/me/people/friends/v2/xuid({})"
 # Warum Microsoft eine Anmeldung ablehnt: steht in den Zeilen nach „Failed to get/refresh auth token“
 ANMELDE_GRUND = [
@@ -138,6 +144,19 @@ def config_setzen(text: str, werte: dict) -> tuple[str, list]:
             z = f"{m[1]}{m[2]}: {('true' if w else 'false') if isinstance(w, bool) else w}"
         aus.append(z)
     return "\n".join(aus), [".".join(k) for k in offen]
+
+
+def unterschreiben(anfrage: httpx.Request, schluessel) -> None:
+    """Unterschreibt eine Anfrage an Xbox wie die Xbox-App, mit dem Geräteschlüssel der Anmeldung. Ohne Schlüssel bleibt sie, wie sie ist."""
+    if not isinstance(schluessel, dict) or not schluessel.get("privateKey"):
+        return
+    k = serialization.load_der_private_key(base64.b64decode(schluessel["privateKey"]), None)
+    zeit = (int(time.time()) + 11644473600) * 10_000_000  # Windows-Zeit
+    kopf = struct.pack(">Iq", 1, zeit)
+    teile = (struct.pack(">I", 1), struct.pack(">q", zeit), anfrage.method.encode(), anfrage.url.raw_path,
+             anfrage.headers.get("Authorization", "").encode(), anfrage.content)
+    a, b = decode_dss_signature(k.sign(b"".join(t + b"\0" for t in teile), ec.ECDSA(hashes.SHA256())))
+    anfrage.headers["Signature"] = base64.b64encode(kopf + a.to_bytes(32, "big") + b.to_bytes(32, "big")).decode()
 
 
 class XboxBot:
@@ -421,17 +440,26 @@ class XboxBot:
     # ---------------- Freundschaftsanfragen ----------------
     def anfragen(self) -> None:
         """Nimmt Anfragen an, die das Programm liegen lässt, und meldet, wenn Xbox ablehnt (das Programm verschweigt das)."""
-        x = self._json("cache/cache.json").get("xboxLiveXstsToken")
+        anmeldung = self._json("cache/cache.json")
+        x = anmeldung.get("xboxLiveXstsToken")
         if not isinstance(x, dict) or not x.get("token") or float(x.get("expireTimeMs") or 0) / 1000 < time.time() + 30:
             return  # das Programm holt gleich eine frische Anmeldung
         kopf = {"Authorization": f"XBL3.0 x={x.get('userHash')};{x['token']}", "x-xbl-contract-version": "7", "Accept-Language": "en-GB"}
         with self._http() as c:
-            r = c.get(ANFRAGEN, headers=kopf, timeout=15)
+            def frage(art: str, url: str, kopf: dict):
+                anfrage = c.build_request(art, url, headers=kopf, timeout=15)
+                unterschreiben(anfrage, anmeldung.get("deviceKeyPair"))
+                return c.send(anfrage)
+
+            r = frage("GET", ANFRAGEN, kopf)
             if r.status_code == 429:
                 self._anfragen_t = time.time() + self._spaeter(r)
                 return
             if r.status_code != 200:
-                self._notiz("warn", f"Freundschaftsanfragen lassen sich nicht abrufen: Xbox meldet {self._xbox_fehler(r)}")
+                fehler = self._xbox_fehler(r)
+                if r.status_code == 401:  # gilt die Anmeldung überhaupt nicht oder nur für die Anfragen nicht?
+                    fehler += f", Freundesliste {frage('GET', FREUNDE, kopf).status_code}"
+                self._notiz("warn", f"Freundschaftsanfragen lassen sich nicht abrufen: Xbox meldet {fehler}")
                 return
             j = r.json()
             leute = {str(p.get("xuid")): str(p.get("gamertag") or "Unbekannt")[:40] for p in j.get("people") or [] if isinstance(p, dict)}
@@ -444,7 +472,7 @@ class XboxBot:
             offen = {k: v for k, v in leute.items() if k in self._gesehen and self._gesperrt.get(k, 0) < time.time()}
             self._gesehen = set(leute)
             for xuid, name in offen.items():
-                r = c.put(FREUND.format(xuid), headers={"Authorization": kopf["Authorization"]}, timeout=15)
+                r = frage("PUT", FREUND.format(xuid), {"Authorization": kopf["Authorization"]})
                 if r.status_code == 429:
                     self._anfragen_t = time.time() + self._spaeter(r)
                     return
@@ -467,6 +495,8 @@ class XboxBot:
             zusatz = f"{j.get('code') or ''} {j.get('description') or ''}".strip()
         except (ValueError, AttributeError):
             zusatz = ""
+        if not zusatz:  # ohne Text steht der Grund im Kopf, z. B. error='token_required'
+            zusatz = ", ".join(dict.fromkeys(re.findall(r"error=['\"]?([\w-]{1,40})", r.headers.get("WWW-Authenticate", ""))))
         return f"{r.status_code}" + (f" ({zusatz[:140]})" if zusatz else "")
 
     # ---------------- Wächter ----------------
