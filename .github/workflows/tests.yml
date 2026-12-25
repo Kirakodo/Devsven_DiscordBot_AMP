@@ -61,6 +61,9 @@ jobs:
         run: python tests/start_test.py
       - name: Eigene Cronjobs (devsven.de › System › Cronjobs)
         run: python tests/cronjobs_test.py
+      - name: "Xbox-Freund-Bot (devsven.de › System › Xbox-Bot)"
+        timeout-minutes: 3
+        run: python tests/xbox_bot_test.py
       - name: Start- und Installationsskripte
         run: bash -n server/start.sh && bash -n server/install.sh
       - name: AMP-Stop hängt nie (Stop, Kill, TERM, Hilfsprozesse)

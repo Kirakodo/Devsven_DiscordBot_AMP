@@ -109,7 +109,7 @@ def dcb_status() -> dict:
                        "warteschlange": len(_kv_get("jarvis_warteschlange", []) or [])},
             "devsven": {"verbunden": bool(_dsv_sys()), "ok": _dc_sync.get("ok"), "fehler": _dc_sync.get("fehler"), "t": _dc_sync.get("t")},
             "ki": [{"anbieter": c.get("provider"), "modell": c.get("model")} for c in _ki_confs()],
-            "spotify": _sp_ready(), "update": _upd, "mc_bruecke": _mcb_stand()}
+            "spotify": _sp_ready(), "update": _upd, "mc_bruecke": _mcb_stand(), "xbox": _xb_stand()}
 
 
 @app.get("/")
@@ -428,6 +428,29 @@ def _mcb_stand() -> dict | None:
     return {"port": DCB_MC_PORT, "laeuft": b.laeuft, **b.stand()} if b else None
 
 
+# ---------------- Xbox-Freund-Bot (25.12.2026, server/xbox_bot.py) ----------------
+# Eigener Prozess in data/xboxbot/, eigener Thread. Einstellungen und Befehle kommen von devsven.de › System › Xbox-Bot.
+_xb: dict = {"b": None, "m": None}
+
+
+def _xb_start() -> None:
+    try:
+        import xbox_bot  # noqa: PLC0415
+        b = xbox_bot.XboxBot(DATA_DIR / "xboxbot")
+        b.starten()
+        _xb.update(b=b, m=xbox_bot)
+    except Exception as exc:  # noqa: BLE001 - die Discord-Bots laufen auch ohne ihn
+        event(f"Xbox-Bot nicht gestartet: {exc}")
+
+
+def _xb_stand() -> dict | None:
+    return _xb["b"].stand() if _xb["b"] else None
+
+
+def _xb_text() -> str:
+    return _xb["m"].text(_xb["b"].stand()) if _xb["b"] else "läuft nicht"
+
+
 # ---------------- Einträge in der Konsole: Verbindungen (23.12.2026) ----------------
 # Gemeldet wird nur ein Wechsel, der zwei Prüfungen lang hält. Kurze Aussetzer füllen die Konsole sonst.
 _mld: dict = {"ist": {}, "kandidat": {}}
@@ -477,6 +500,7 @@ async def _melder_loop() -> None:
 # ---------------- AMP-Konsole ----------------
 KONSOLE_BEFEHLE = (("status", "Überblick über alles"), ("bots", "alle Bots mit Zustand"), ("start NAME", "Bot starten"), ("stop NAME", "Bot anhalten"),
                    ("neustart NAME", "Bot neu starten"), ("schluessel", "Schlüssel für Jarvis anzeigen"), ("jarvis ADRESSE", "Adresse von Jarvis ändern"),
+                   ("xbox start|stop|neustart", "Xbox-Freund-Bot steuern"),
                    ("update", "neue Version holen"), ("stop", "Botserver beenden"))
 
 
@@ -508,7 +532,8 @@ def _status_tafel() -> str:
         ("Jarvis", (f"{'online' if j['online'] else 'nicht erreichbar'} ({j['url']})" if j["url"] else "keine Adresse") + wart),
         ("devsven.de", "verbunden" if d["ok"] else (d["fehler"] or "nicht verbunden")),
         ("KI", ", ".join(c["anbieter"] or "?" for c in s["ki"]) or "nur über Jarvis"),
-        ("Minecraft-Brücke", _mcb_text())])
+        ("Minecraft-Brücke", _mcb_text()),
+        ("Xbox-Bot", _xb_text())])
 
 
 def _bots_tafel() -> str:
@@ -529,6 +554,11 @@ async def _konsole(zeile: str) -> None:
         print(_status_tafel(), flush=True)
     elif cmd == "bots":
         print(_bots_tafel(), flush=True)
+    elif cmd == "xbox":
+        if rest and not (_xb["b"] and rest.lower() in ("start", "stop", "neustart") and _xb["b"].befehl(rest.lower())):
+            print("So geht es: xbox start, xbox stop oder xbox neustart.", flush=True)
+            return
+        print(f"Xbox-Bot: {rest.lower() + ' angenommen' if rest else _xb_text()}", flush=True)
     elif cmd in ("start", "neustart", "stop") and rest:
         b = _dc_bot(rest)
         if not b:
@@ -592,11 +622,15 @@ def _dcb_beenden(code: int) -> None:
         except Exception:  # noqa: BLE001
             pass
     _dcb_pot_aus()
+    if _xb["b"]:
+        _xb["b"].beenden()
 
     def _notaus():  # hängt etwas (Sprachverbindung, yt-dlp im Hilfs-Thread, offene Verbindung): hart beenden
         time.sleep(DCB_STOP_MAX)
         print(f"Botserver beendet (nach {int(DCB_STOP_MAX)} s hart beendet).", flush=True)
         _dcb_pot_aus()
+        if _xb["b"]:
+            _xb["b"].toeten(0)
         os._exit(code)
 
     threading.Thread(target=_notaus, daemon=True, name="notaus").start()
@@ -614,6 +648,7 @@ async def _dcb_startup() -> None:
     asyncio.create_task(_upd_loop())
     asyncio.create_task(_vtags_refresh())
     _mcb_start()
+    _xb_start()
     asyncio.create_task(_melder_loop())
     if _sys.stdin and not _sys.stdin.isatty() and os.environ.get("DCB_KONSOLE", "1") == "1":
         threading.Thread(target=_konsole_lesen, args=(asyncio.get_running_loop(),), daemon=True).start()
@@ -692,6 +727,8 @@ def main() -> None:
     asyncio.run(_run())
     print("Botserver beendet.", flush=True)
     _dcb_pot_aus()
+    if _xb["b"]:
+        _xb["b"].toeten()
     os._exit(_EXIT["code"])  # nicht auf Hilfs-Threads warten (yt-dlp, Token-Helfer)
 
 
@@ -1528,6 +1565,35 @@ def _dc_stufe(b: dict, user, recht: str) -> int:  # noqa: F811 - + Owner
     if recht == "aktionen" or (recht == "fragen" and not b.get("jarvis", True)) or st >= DC_RECHTE[recht][1]:
         return st
     return DC_RECHTE[recht][1] if _dc_ist_chef(b, user) else st
+
+
+# ---------------- Xbox-Freund-Bot: Abgleich mit devsven.de › System › Xbox-Bot (25.12.2026) ----------------
+_xb_prev_raus = _dca_sync_raus
+
+
+def _dca_sync_raus() -> dict:  # noqa: F811 - + Zustand des Xbox-Bots
+    out = _xb_prev_raus()
+    if _xb["b"]:
+        out["xbox"] = _xb_stand()
+    return out
+
+
+_xb_prev_rein = _dca_sync_rein
+
+
+async def _dca_sync_rein(j: dict, raus: dict) -> None:  # noqa: F811 - + Einstellungen und Befehle für den Xbox-Bot
+    await _xb_prev_rein(j, raus)
+    b, x = _xb["b"], j.get("xbox")
+    if not b or not isinstance(x, dict):
+        return
+    if isinstance(x.get("einstellungen"), dict):
+        b.einstellen(x["einstellungen"])
+    for c in x.get("befehle") or []:
+        cid = str(c.get("id") or "")[:40] if isinstance(c, dict) else ""
+        fertig = _kv_get("xb_fertig", []) or []
+        if cid and cid not in fertig:
+            _kv_set("xb_fertig", (fertig + [cid])[-100:])
+            b.befehl(str(c.get("aktion") or ""))
 
 
 if __name__ == "__main__":

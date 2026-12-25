@@ -46,8 +46,11 @@ self_update() {
 }
 
 PID=""
-# Reste aufräumen: Token-Helfer (Deno) läuft sonst weiter und AMP bleibt bei „Stopping“ hängen
-aufraeumen() { pkill -KILL -f "main.ts --port 4416" 2>/dev/null || true; }
+# Reste aufräumen: Token-Helfer (Deno) und Xbox-Bot (Java) laufen sonst weiter und AMP bleibt bei „Stopping“ hängen
+aufraeumen() {
+  pkill -KILL -f "main.ts --port 4416" 2>/dev/null || true
+  pkill -KILL -f "$R/data/xboxbot/MCXboxBroadcastStandalone.jar" 2>/dev/null || true
+}
 stop_all() {
   touch data/stop.req
   [[ -n "$PID" ]] && kill -TERM "$PID" 2>/dev/null && { sleep 5; kill -KILL "$PID" 2>/dev/null; } &
