@@ -101,8 +101,9 @@ c = Path("cache/cache.json")
 if not c.exists():
     z("[Primary Session] [Auth] To sign in, use a web browser to open the page https://www.microsoft.com/link and enter the code ABCD1234 to authenticate.")
     while not Path("angemeldet").exists(): time.sleep(0.05)
-    c.parent.mkdir(exist_ok=True); c.write_text('{{"xboxLiveXstsToken": {{"expireTimeMs": 99999999999999, "token": "{TOKEN}", "userHash": "77"}}, "deviceKeyPair": {{"algorithm": "EC", "privateKey": "{GERAET}"}}}}')
+    c.parent.mkdir(exist_ok=True); c.write_text('{{"xboxLiveXstsToken": {{"expireTimeMs": 99999999999999, "token": "{TOKEN}", "userHash": "77"}}, "deviceKeyPair": {{"algorithm": "EC", "privateKey": "{GERAET}"}}, "xblUserToken": {{"token": "eyU", "expireTimeMs": 9}}, "xblDeviceToken": {{"token": "eyD", "expireTimeMs": 9}}, "xblTitleToken": {{"token": "eyT", "expireTimeMs": 9}}}}')
 z("[Primary Session] Successfully authenticated as Test Bot (2535400000000000) with 3/1000 friends")
+if Path("weg").exists(): z("[Primary Session] Failed to ping server", "ERROR")
 z("[Primary Session] Creation of Xbox LIVE session was successful!")
 if Path("screenshot.jpg").exists():
     if Path("bild_zu").exists(): z("[Primary Session] Unable to set showcase image, you are likely being rate limited", "ERROR")
@@ -113,6 +114,11 @@ while True:
     if Path("weg").exists():
         z("[Primary Session] Failed to ping server", "ERROR")
         print("java.util.concurrent.ExecutionException: java.net.ConnectException: amp.devsven.de/1.2.3.4:19132 could not be reached", flush=True)
+    if Path("sitzung_nein").exists():
+        z("[Primary Session] Failed to update session", "ERROR")
+        print("com.rtm516.mcxboxbroadcast.core.exceptions.SessionUpdateException: Unable to update session information, got status 401 trying to update: ", flush=True)
+        time.sleep(0.2)
+        continue
     z("[Primary Session] Updated session!")
     time.sleep(0.2)
 """
@@ -150,7 +156,15 @@ def antwort(r: httpx.Request) -> httpx.Response:
     netz["geholt"].append(u)
     if "xboxlive.com" in u:
         x = netz["xbox"]
+        if u == xb.XSTS:
+            x["frisch"] = x.get("frisch", 0) + 1
+            p = json.loads(r.content)["Properties"]
+            if x.get("xsts") == 401 or p != {"SandboxId": "RETAIL", "UserTokens": ["eyU"], "DeviceToken": "eyD", "TitleToken": "eyT"}:
+                return httpx.Response(401, json={"XErr": 0})
+            return httpx.Response(200, json={"Token": "eyNEU", "DisplayClaims": {"xui": [{"uhs": "88"}]}})
         x["kopf"] = r.headers.get("Authorization")
+        if x.get("abgelaufen") and TOKEN in x["kopf"]:
+            return httpx.Response(401, headers={"WWW-Authenticate": "Token realm='xboxlive.com', error='token_expired', Token realm='x', error='token_required'"})
         if not unterschrift_stimmt(r) or x["status"] == 401 and "friendrequests" in u:
             return httpx.Response(401, headers={"WWW-Authenticate": "Token realm='xboxlive.com', error='signature_required', Token realm='x', error='signature_required'"})
         if r.method == "GET":
@@ -230,8 +244,6 @@ def main():
     check(sorted(x["put"]) == ["2535400000000002", "2535400000000003"], f"Jede Anfrage nur einmal, keine Gastkonten, nichts Fremdes: {x['put']}")
     x["status"] = 403
     check(bis(lambda: hat("nicht abrufen: Xbox meldet 403 (1049")) and "eyJ" not in json.dumps(b.stand()), "Fehler beim Abrufen wird gemeldet, ohne Anmeldedaten")
-    x["status"] = 401
-    check(bis(lambda: hat("Xbox meldet 401 (signature_required), Freundesliste 200")), "Bei 401 steht der Grund da, und ob die Freundesliste geht")
     x["status"], alt = 200, b._proc.pid
     check(b.stand()["zustand"] == "angemeldet" and b._proc.pid == alt, "Bot läuft dabei weiter")
     x["offen"].clear()
@@ -239,9 +251,33 @@ def main():
     check(bis(lambda: hat("Xbox hält 1 Freundschaftsanfrage(n) zurück")), "Zurückgehaltene Anfragen werden gemeldet")
     x["zurueck"] = 0
 
+    # ---------- Xbox erklärt die Anmeldung vor ihrem Ablauf für abgelaufen ----------
+    alt, x["abgelaufen"] = b._proc.pid, True
+    x["offen"]["2535400000000004"] = "Neuling"
+    check(bis(lambda: hat("Neuling als Freund angenommen")) and x["kopf"] == "XBL3.0 x=88;eyNEU", "Abgelaufene Anmeldung: holt sich eine frische und nimmt an")
+    check(x["frisch"] == 1 and b._proc.pid == alt and not hat("401"), "Dafür kein Neustart, nur eine neue Anmeldung und keine Fehlermeldung")
+    x["xsts"], b._xsts = 401, {}
+    check(bis(lambda: b._proc is not None and b._proc.pid != alt and b.stand()["zustand"] == "angemeldet") and hat("401 (token_expired, token_required), frische Anmeldung abgelehnt"), "Geht auch das nicht: Meldung und Xbox-Bot startet mit erneuerter Anmeldung")
+    j = json.loads((d / "cache/cache.json").read_text())
+    check([j[k]["expireTimeMs"] for k in ("xboxLiveXstsToken", "xblUserToken", "xblTitleToken", "xblDeviceToken")] == [0, 0, 0, 9] and "deviceKeyPair" in j and stat.S_IMODE(os.stat(d / "cache/cache.json").st_mode) == 0o600, "Nur die Xbox-Teile werden erneuert, die Anmeldung bei Microsoft bleibt")
+    alt, x["xsts"], x["abgelaufen"] = b._proc.pid, 200, False
+    (d / "sitzung_nein").touch()
+    check(bis(lambda: hat("Xbox nimmt den Eintrag nicht an (401)")), "Abgelehnter Eintrag in der Freundesliste wird auf Deutsch gemeldet")
+    time.sleep(1)
+    check(b._proc.pid == alt and not hat("Failed to update"), "Höchstens ein solcher Neustart je Stunde")
+    b._erneuert_t = 0
+    (b.d / "sitzung_nein").unlink()
+    check(bis(lambda: hat("Freunden wieder angezeigt")), "Danach wieder gut")
+    (d / "sitzung_nein").touch()
+    check(bis(lambda: b._proc is not None and b._proc.pid != alt), "Eintrag dauerhaft abgelehnt: Anmeldung wird erneuert")
+    (d / "sitzung_nein").unlink()
+    check(bis(lambda: b.stand()["zustand"] == "angemeldet"), "Danach wieder angemeldet")
+
     # ---------- Netzwerk weg, Absturz, Einstellungen, Stop ----------
     (d / "weg").touch()
     check(bis(lambda: b.stand()["netz"] is False and "could not be reached" in b.stand()["netz_grund"]), f"Netzwerk weg wird gemeldet: {b.stand()['netz_grund']}")
+    b.befehl("neustart")
+    check(bis(lambda: hat("beitreten geht erst, wenn das Netzwerk wieder läuft")), "Start bei ausgeschaltetem Netzwerk: kein widersprüchliches „Netzwerk wird angezeigt“")
     (d / "weg").unlink()
     check(bis(lambda: b.stand()["netz"] is True), "Netzwerk wieder da")
     alt = b._proc.pid
