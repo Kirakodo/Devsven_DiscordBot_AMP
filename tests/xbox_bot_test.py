@@ -206,6 +206,18 @@ def main():
     check(neu.count("# Kommentar mit remote-address: bleibt") == 1 and "    enabled: true\n\n    debug-mode: true" in neu, "Kommentare und mehrzeilige Texte bleiben")
     check(xb.config_setzen("session:\n  a: 1", {("session", "remote-address"): "x"})[1] == ["session.remote-address"], "Fehlende Schlüssel werden gemeldet, nicht geraten")
 
+    # ---------- Fehlt die IPv6-Zeile, startet der Bot trotzdem und die Seite zeigt es ----------
+    d6 = tmp / "ohne6"
+    d6.mkdir(parents=True)
+    b6 = xb.XboxBot(d6, http)
+    b6.e = xb.einstellungen_sauber({})
+    (d6 / "config.yml").write_text(CONFIG.replace("  allow-ipv6: false\n", ""), encoding="utf-8")
+    b6._einrichten()
+    check(b6.stand()["hinweis"] == xb.OHNE_IPV6 and b6.log[-1]["art"] == "fehler", "Fehlende IPv6-Einstellung wird gemeldet")
+    (d6 / "config.yml").write_text(CONFIG, encoding="utf-8")
+    b6._einrichten()
+    check(b6.stand()["hinweis"] == "", "Meldung verschwindet, wenn die Einstellung wieder da ist")
+
     # ---------- Laden nur mit richtiger Prüfsumme ----------
     d = tmp / "data" / "xboxbot"
     xb.PAUSEN, xb.TAKT = (0.2,), 0.2
