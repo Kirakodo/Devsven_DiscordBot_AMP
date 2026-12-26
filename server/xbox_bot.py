@@ -54,7 +54,8 @@ BANNER_MAX = 3_000_000
 BANNER_WIEDER = 300                  # Banner ließ sich nicht holen: so lange warten
 ANFRAGEN_TAKT = 60                   # so oft wird nach offenen Freundschaftsanfragen gesehen
 ANFRAGEN = "https://peoplehub.xboxlive.com/users/me/people/friendrequests(received)"
-FREUNDE = "https://peoplehub.xboxlive.com/users/me/people/friends"
+XSTS = "https://xsts.auth.xboxlive.com/xsts/authorize"
+ERNEUERN_TAKT = 3600                 # so oft darf der Bot höchstens neu starten, um die ganze Xbox-Anmeldung zu erneuern
 FREUND = "https://social.xboxlive.com/users/me/people/friends/v2/xuid({})"
 # Warum Microsoft eine Anmeldung ablehnt: steht in den Zeilen nach „Failed to get/refresh auth token“
 ANMELDE_GRUND = [
@@ -92,7 +93,7 @@ TEXTE = [
     (r"Failed to upload and set featured gallery image:? ?(.*)", "warn", "Banner nicht gesetzt: {0}"),
     (r"Connection to websocket lost", "warn", "Verbindung zu Xbox Live verloren, wird neu aufgebaut"),
 ]
-STILLE = re.compile(r"Updated session!|Failed to ping server|Change it to 'Everyone'|Successfully authenticated|To sign in, use a web")
+STILLE = re.compile(r"Updated session!|Failed to ping server|Failed to update session|Change it to 'Everyone'|Successfully authenticated|To sign in, use a web")
 
 
 def melde(text: str) -> None:
@@ -176,7 +177,8 @@ class XboxBot:
         self._ende = False
         self._proc = None
         self._thread = None
-        self._neustart = self._abmelden = self._update = False
+        self._neustart = self._abmelden = self._update = self._frisch = False
+        self._erneuert_t = 0.0
         self._runden = 0
         self._probelauf = False  # nur zum Anlegen der config.yml, dessen Code gilt nicht
         self.log: deque = deque(maxlen=60)
@@ -225,6 +227,9 @@ class XboxBot:
         self.hinweis = ""
         self._zuletzt = time.time()
         self._login_weg = False
+        self._sitzung_weg, self._sitzung_nein, self._sitzung_grund = 0, 0, ""  # Fehler am Stück, davon 401, Status
+        self._xsts: dict = {}           # eigene frische Xbox-Anmeldung, nur im Speicher
+        self._nein, self._nein_text = 0, ""  # abgelehnte Runden am Stück, gemeldeter Grund
         self._anfragen_t = time.time()  # erste eigene Abfrage nach einer Minute, dann war das Programm schon dran
         self._gesehen: set = set()      # Anfragen, die das Programm liegen gelassen hat
         self._gesperrt: dict = {}       # xuid -> bis wann nicht noch einmal versuchen
@@ -444,6 +449,9 @@ class XboxBot:
                     self._login_weg, self.fehler = False, grund
                     self._notiz("fehler", grund)
                 return
+            if self._sitzung_weg and not self._sitzung_grund and (x := re.search(r"SessionUpdateException: (?:.*got status (\d+))?", z)):
+                self._sitzung_fehler(x[1] or "keine Antwort")
+                return
             if self._ping_weg and not self.netz_grund and ("Exception" in z or "Caused by" in z):
                 self.netz_grund = ohne_geheimes(z.split("Exception: ")[-1])[:160]
             return
@@ -466,11 +474,16 @@ class XboxBot:
                 melde(f"Angemeldet als {self.gamertag}.")
             elif "Failed to ping server" in t:
                 self._ping_weg, self.netz_grund = True, ""
+            elif "Failed to update session" in t:
+                self._sitzung_weg, self._sitzung_grund = self._sitzung_weg + 1, ""
             elif "Updated session!" in t or "Creation of Xbox LIVE session was successful" in t:
                 netz = None if not self.e["abfragen"] else not self._ping_weg
                 if netz != self.netz and netz is not None:
                     self._notiz("ok" if netz else "fehler", "Netzwerk erreichbar" if netz else f"Netzwerk nicht erreichbar: {self.netz_grund or 'keine Antwort'}")
                 self.netz, self._ping_weg = netz, False
+                if self._sitzung_weg >= 2:
+                    self._notiz("ok", "Netzwerk wird Freunden wieder angezeigt")
+                self._sitzung_weg = self._sitzung_nein = 0
                 if self.zustand != "angemeldet":
                     self.zustand, self.fehler, self.seit = "angemeldet", "", time.time()
             if re.search(r"Added .+ as a friend$", t):
@@ -484,6 +497,8 @@ class XboxBot:
             for muster, art, text in TEXTE:
                 if x := re.search(muster, t):
                     text = text.format(*x.groups())
+                    if text == "Netzwerk wird Freunden angezeigt" and self.netz is False:
+                        art, text = "warn", "Freunde sehen den Bot, beitreten geht erst, wenn das Netzwerk wieder läuft"
                     self._notiz(art, text)
                     if "Freunde sehen das Netzwerk nicht" in text:
                         self.hinweis = text
@@ -494,29 +509,86 @@ class XboxBot:
                 self._notiz("warn" if stufe == "WARN" else "fehler", t)
 
     # ---------------- Freundschaftsanfragen ----------------
+    def _sitzung_fehler(self, grund: str) -> None:
+        """Xbox hat den Eintrag für die Freundesliste abgelehnt. Einmal ist harmlos (der nächste Versuch kommt nach 30 s)."""
+        self._sitzung_grund = grund
+        self._sitzung_nein = self._sitzung_nein + 1 if grund == "401" else 0
+        if self._sitzung_weg == 2:
+            self._notiz("fehler", f"Freunde sehen das Netzwerk gerade nicht: Xbox nimmt den Eintrag nicht an ({grund})")
+        if self._sitzung_nein >= 2:
+            self._erneuern()
+
+    def _erneuern(self) -> None:
+        """Ganze Xbox-Anmeldung erneuern: Das Programm holt sie nur beim Start neu, also startet der Xbox-Bot (nur er) einmal neu."""
+        if time.time() - self._erneuert_t < ERNEUERN_TAKT:
+            return
+        self._erneuert_t = time.time()
+        self._frisch = self._neustart = True
+        self._notiz("info", "Xbox lehnt die Anmeldung ab, sie wird erneuert")
+        self._weck.set()
+
+    def _cache_altern(self) -> None:
+        """Merkt die Xbox-Anmeldung als abgelaufen vor. Die Anmeldung bei Microsoft bleibt, ein neuer Code ist nicht nötig."""
+        j = self._json("cache/cache.json")
+        for k in ("xboxLiveXstsToken", "xblUserToken", "xblTitleToken"):
+            if isinstance(j.get(k), dict):
+                j[k]["expireTimeMs"] = 0
+        if j:
+            self._schreiben("cache/cache.json", json.dumps(j))
+
+    def _eigene_anmeldung(self, c, cache: dict) -> dict:
+        """Frische Xbox-Anmeldung aus den Bausteinen des Programms (wie dessen XblXstsAuthorizeRequest). Leer, wenn Xbox ablehnt."""
+        teile = [cache.get(k) for k in ("xblUserToken", "xblDeviceToken", "xblTitleToken")]
+        if not all(isinstance(t, dict) and t.get("token") for t in teile):
+            return {}
+        r = c.post(XSTS, headers={"x-xbl-contract-version": "1"}, timeout=15, json={
+            "Properties": {"SandboxId": "RETAIL", "UserTokens": [teile[0]["token"]], "DeviceToken": teile[1]["token"], "TitleToken": teile[2]["token"]},
+            "RelyingParty": "http://xboxlive.com", "TokenType": "JWT"})
+        if r.status_code != 200:
+            return {}
+        j = r.json()
+        return {"token": j["Token"], "userHash": j["DisplayClaims"]["xui"][0]["uhs"]}
+
     def anfragen(self) -> None:
-        """Nimmt Anfragen an, die das Programm liegen lässt, und meldet, wenn Xbox ablehnt (das Programm verschweigt das)."""
-        anmeldung = self._json("cache/cache.json")
-        x = anmeldung.get("xboxLiveXstsToken")
-        if not isinstance(x, dict) or not x.get("token") or float(x.get("expireTimeMs") or 0) / 1000 < time.time() + 30:
-            return  # das Programm holt gleich eine frische Anmeldung
-        kopf = {"Authorization": f"XBL3.0 x={x.get('userHash')};{x['token']}", "x-xbl-contract-version": "7", "Accept-Language": "en-GB"}
+        """Nimmt Anfragen an, die das Programm liegen lässt, und meldet, wenn Xbox ablehnt (das Programm verschweigt das).
+
+        Xbox erklärt Anmeldungen oft vor ihrem Ablauf für abgelaufen (401 token_expired). Das Programm merkt das nicht und
+        nimmt sie weiter, deshalb holt sich diese Abfrage dann selbst eine frische."""
+        cache = self._json("cache/cache.json")
+        x = self._xsts or cache.get("xboxLiveXstsToken")
+        if not isinstance(x, dict) or not x.get("token"):
+            return
         with self._http() as c:
-            def frage(art: str, url: str, kopf: dict):
-                anfrage = c.build_request(art, url, headers=kopf, timeout=15)
-                unterschreiben(anfrage, anmeldung.get("deviceKeyPair"))
+            def frage(art: str, url: str, version: str = ""):
+                kopf = {"Authorization": f"XBL3.0 x={x.get('userHash')};{x['token']}", "Accept-Language": "en-GB"}
+                anfrage = c.build_request(art, url, headers=kopf | ({"x-xbl-contract-version": version} if version else {}), timeout=15)
+                unterschreiben(anfrage, cache.get("deviceKeyPair"))
                 return c.send(anfrage)
 
-            r = frage("GET", ANFRAGEN, kopf)
+            r = frage("GET", ANFRAGEN, "7")
+            woher = ""
+            if r.status_code == 401:
+                frisch = self._eigene_anmeldung(c, cache)
+                woher = ", auch mit frischer Anmeldung" if frisch else ", frische Anmeldung abgelehnt"
+                if frisch:
+                    self._xsts = x = frisch
+                    r = frage("GET", ANFRAGEN, "7")
             if r.status_code == 429:
                 self._anfragen_t = time.time() + self._spaeter(r)
                 return
             if r.status_code != 200:
-                fehler = self._xbox_fehler(r)
-                if r.status_code == 401:  # gilt die Anmeldung überhaupt nicht oder nur für die Anfragen nicht?
-                    fehler += f", Freundesliste {frage('GET', FREUNDE, kopf).status_code}"
-                self._notiz("warn", f"Freundschaftsanfragen lassen sich nicht abrufen: Xbox meldet {fehler}")
+                self._nein += 1
+                text = f"Freundschaftsanfragen lassen sich nicht abrufen: Xbox meldet {self._xbox_fehler(r)}{woher}"
+                if text != self._nein_text and (r.status_code != 401 or self._nein >= 3):  # einzelne 401 kommen vor
+                    self._nein_text = text
+                    self._notiz("warn", text)
+                if r.status_code == 401 and self._nein >= 3:
+                    self._anfragen_t = time.time() + 4 * ANFRAGEN_TAKT  # seltener fragen, solange Xbox ablehnt
+                    self._erneuern()
                 return
+            if self._nein_text:
+                self._notiz("ok", "Freundschaftsanfragen lassen sich wieder abrufen")
+            self._nein, self._nein_text = 0, ""
             j = r.json()
             leute = {str(p.get("xuid")): str(p.get("gamertag") or "Unbekannt")[:40] for p in j.get("people") or [] if isinstance(p, dict)}
             summe = j.get("friendRequestSummary")
@@ -528,13 +600,16 @@ class XboxBot:
             offen = {k: v for k, v in leute.items() if k in self._gesehen and self._gesperrt.get(k, 0) < time.time()}
             self._gesehen = set(leute)
             for xuid, name in offen.items():
-                r = frage("PUT", FREUND.format(xuid), {"Authorization": kopf["Authorization"]})
+                r = frage("PUT", FREUND.format(xuid))
                 if r.status_code == 429:
                     self._anfragen_t = time.time() + self._spaeter(r)
                     return
                 if r.status_code == 200 and r.json().get("isFriend"):
                     self.freunde = (self.freunde or 0) + 1
                     self._notiz("ok", f"{name} als Freund angenommen")
+                    continue
+                if r.status_code == 401:  # nächste Runde mit frischer Anmeldung noch einmal
+                    self._xsts = {}
                     continue
                 self._gesperrt[xuid] = time.time() + 3600
                 self._notiz("warn", f"{name} ließ sich nicht annehmen: Xbox meldet {self._xbox_fehler(r)}")
@@ -573,6 +648,9 @@ class XboxBot:
             self.gamertag, self.freunde = "", None
             self._merken()
             self._notiz("info", "Anmeldung gelöscht")
+        if self._frisch:
+            self._frisch = False
+            self._cache_altern()
         self.java()
         self.programm()
         self._logs_aufraeumen()
