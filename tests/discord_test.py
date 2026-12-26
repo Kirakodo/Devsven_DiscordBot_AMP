@@ -479,7 +479,7 @@ async def main():
         check("DRM" in exc.grund, f"nur DRM-Treffer -> Grund: {exc.grund}")
     h._dc_ytdlp_info, h._dc_stream_sync = alt_info, fake_stream
     r = await h.tool_run("discord_abspielen", {"suche": "Bayern 3", "quelle": "radio"}, ctx)
-    check(r.get("meldung") and "BAYERN 3" in r["meldung"], f"Werkzeug mit quelle=radio: {r.get('meldung') or r.get('fehler')}")
+    check(r.get("meldung") and "Bayern 3" in r["meldung"], f"Werkzeug mit quelle=radio: {r.get('meldung') or r.get('fehler')}")
     await h.dc_control(bid, "verlassen")
     check("radio" in h._dc_help(h._dc_bot(bid)).lower() and "Deezer" in h._dc_help(h._dc_bot(bid)), "Hilfe nennt die Quellen")
 

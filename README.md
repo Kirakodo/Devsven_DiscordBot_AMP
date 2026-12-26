@@ -60,7 +60,7 @@ Wer das Xbox-Konto des Bots als Freund hat, sieht das Minecraft-Netzwerk in der 
 - **Jarvis:** Fenster Discord-Bots wie gewohnt, oder per Sprache („Spiel Get Lucky im Discord“, „Wie geht es dem Botserver?“).
 - **AMP-Konsole:** `hilfe`, `status`, `bots`, `start NAME`, `stop NAME`, `neustart NAME`, `schluessel`, `jarvis URL`, `update`, `stop`.
 - **Einstellungen (AMP → Configuration → Botserver):** Schlüssel, Jarvis-Adresse, eigene KI (falls ohne Jarvis-Übernahme), Selbst-Update, Zeitzone.
-- **Selbst-Update:** Standard an. Holt neue Versionen aus GitHub, nur wenn keine Musik läuft (sonst nachts um 4 Uhr). Bei Fehlern zurück zur alten Version.
+- **Selbst-Update:** Standard an. Holt neue Versionen aus GitHub, nur wenn keine Musik läuft (sonst nachts um 4 Uhr). Webradio zählt nicht als Musik und läuft nach dem Update von selbst weiter. Bei Fehlern zurück zur alten Version.
 - **Zurückholen:** In Jarvis Reiter Botserver → „Zurückholen“.
 
 ## Entwickeln
