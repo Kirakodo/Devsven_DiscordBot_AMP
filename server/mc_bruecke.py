@@ -3,7 +3,7 @@
 Die Devsven-Plugins der Minecraft-Server fragen nicht mehr einzeln die Webseite, sondern diesen Dienst auf demselben Rechner
 (web.json: http://127.0.0.1:8791/minecraft_netz.php). Er sammelt die Abfragen einige Sekunden und schickt sie als EIN Bündel an
 minecraft_buendel.php. Jede Abfrage bekommt genau ihre eigene Antwort, für die Plugins ändert sich nichts.
-Ist die Webseite weg, kommt sofort 503 zurück und die Pause bis zum nächsten Versuch wächst. Die Plugins arbeiten dann mit ihrem letzten Stand weiter.
+Ein kurzer Aussetzer bekommt einen zweiten Versuch. Ist die Webseite länger weg, kommt sofort 503 zurück und die Pause bis zum nächsten Versuch wächst. Die Plugins arbeiten dann mit ihrem letzten Stand weiter.
 
 Läuft in einem eigenen Thread mit eigener Schleife, damit Musik und Bots ihn nicht aufhalten.
 """
@@ -30,6 +30,8 @@ MAX_BUENDEL = 4_000_000
 MAX_ROH = 8_388_608
 MAX_JOBS = 100
 PAUSE_MAX = 60.0
+NOCHMAL_NACH = 1.5      # kurzer Aussetzer: so lange warten, dann ein zweiter Versuch
+NOCHMAL_BIS = 2.0       # nur wenn der erste Versuch schnell gescheitert ist, sonst geben die Plugins vorher auf
 WEG_NACH = 300          # so lange ohne Abfrage gilt ein Server als weg
 BERICHT = 300.0         # Zusammenfassung in der Konsole
 MELDER_TAKT = 10.0
@@ -207,6 +209,30 @@ class Bruecke:
             melde(f"devsven.de antwortet wieder (Ausfall {_zahl(max(1, round(time.time() - self.weg_seit)), 'Sekunde', 'Sekunden')}).")
             self.weg_seit = 0.0
 
+    async def _post(self, datei: str, eilig: bool, **kw) -> httpx.Response:
+        """Ein Aufruf der Webseite. Ein einzelner Aussetzer (26.12.2026: jedes Mal ~40 Warnungen auf allen Servern) bekommt einen
+        zweiten Versuch. Während einer Störung nicht, das würde die Webseite nur belasten."""
+        url = self.basis().rstrip("/") + PFAD + datei
+        start = time.monotonic()
+        try:
+            r = await self.client.post(url, **kw)
+            if r.status_code not in (502, 503, 504):   # 500: PHP lief schon, nicht doppelt ausführen
+                return r
+            fehler = None
+        except httpx.TimeoutException:
+            raise
+        except httpx.TransportError as exc:
+            # Abriss ohne Antwort: vielleicht kam die Anfrage doch an. Ein neues Ticket darf nicht doppelt entstehen.
+            if eilig and not isinstance(exc, httpx.ConnectError):
+                raise
+            r, fehler = None, exc
+        if self.weg_seit or time.monotonic() - start > NOCHMAL_BIS:
+            if fehler:
+                raise fehler
+            return r
+        await asyncio.sleep(NOCHMAL_NACH)
+        return await self.client.post(url, **kw)
+
     async def _schicken(self, jobs: list[Job]) -> None:
         jetzt = time.monotonic()
         if jetzt < self.pause_bis:
@@ -231,7 +257,7 @@ class Bruecke:
         grenze = time.time() - 900
         stand = {"version": self.version(), "server": {k: v for k, v in self.server.items() if v > grenze}}
         self.takt.append((time.time(), len(jobs)))
-        r = await self.client.post(self.basis().rstrip("/") + PFAD + "minecraft_buendel.php",
+        r = await self._post("minecraft_buendel.php", any(j.eilig for j in jobs),
                                    content=json.dumps({"v": 1, "bruecke": stand, "jobs": liste}, ensure_ascii=False).encode(),
                                    headers={"Content-Type": "application/json", "X-Netz-Key": jobs[0].key, "User-Agent": "Devsven_Bruecke/1", "Accept-Encoding": "identity"})
         if r.status_code == 403:       # falscher Schlüssel: keine Störung der Webseite
@@ -278,7 +304,7 @@ class Bruecke:
             if time.monotonic() < self.pause_bis:
                 return
             self.takt.append((time.time(), 1))
-            r = await self.client.post(self.basis().rstrip("/") + PFAD + f"minecraft_{j.ziel + '_' if j.ziel else ''}netz.php", content=j.roh, headers=kopf)
+            r = await self._post(f"minecraft_{j.ziel + '_' if j.ziel else ''}netz.php", j.eilig, content=j.roh, headers=kopf)
         if r.status_code >= 500 or r.status_code in (301, 302):
             return self._stoerung(f"Antwort {r.status_code}")
         self._gut()
