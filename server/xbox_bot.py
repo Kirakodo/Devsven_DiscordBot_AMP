@@ -121,6 +121,9 @@ def einstellungen_sauber(x) -> dict:
     return o
 
 
+OHNE_IPV6 = "Die Einstellung für IPv6 fehlt nach einem Update. Spieler kommen nur noch über IPv4 rein"
+
+
 def config_werte(e: dict) -> dict:
     return {("session", "remote-address"): e["adresse"], ("session", "remote-port"): str(e["port"]), ("session", "query-server"): e["abfragen"],
             ("friend-sync", "auto-friend"): e["annehmen"], ("friend-sync", "initial-invite"): e["einladen"],
@@ -432,9 +435,14 @@ class XboxBot:
                 raise RuntimeError("Das Programm hat keine config.yml angelegt")
             self._notiz("info", "config.yml angelegt")
         neu, fehlt = config_setzen(cfg.read_text(encoding="utf-8"), config_werte(self.e))
-        if "session.allow-ipv6" in fehlt:  # ältere config.yml ohne diese Zeile: trotzdem starten
+        ohne6 = "session.allow-ipv6" in fehlt  # config.yml ohne diese Zeile (anderer Aufbau nach einem Update): trotzdem starten
+        if ohne6:
             fehlt.remove("session.allow-ipv6")
-            melde("allow-ipv6 fehlt in der config.yml, Beitritt nur über IPv4")
+            if self.hinweis != OHNE_IPV6:
+                self._notiz("fehler", OHNE_IPV6)
+                melde(OHNE_IPV6)
+        if ohne6 or self.hinweis == OHNE_IPV6:  # steht rot auf der Seite „Xbox-Bot“, bis es wieder passt
+            self.hinweis = OHNE_IPV6 if ohne6 else ""
         if fehlt:
             raise RuntimeError("In der config.yml fehlt: " + ", ".join(fehlt))
         self._schreiben("config.yml", neu)
