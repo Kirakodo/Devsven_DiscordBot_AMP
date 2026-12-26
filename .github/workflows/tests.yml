@@ -34,6 +34,9 @@ jobs:
         run: python tests/discord_ton_test.py
       - name: "Discord-Musik: YouTube-Suche ohne 403-Schleife"
         run: python tests/youtube_suche_test.py
+      - name: "Webradio: Sender, Autostart, Pause im leeren Kanal"
+        timeout-minutes: 5
+        run: python tests/radio_test.py
       - name: "Discord-Ton: davey passt zu discord.py (DAVE)"
         run: python tests/dave_test.py
       - name: "devsven: Klick weckt den Abgleich sofort (/dsv/jetzt)"
