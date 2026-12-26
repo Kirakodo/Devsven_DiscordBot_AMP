@@ -378,6 +378,7 @@ def bot_version() -> str:
 
 
 def dcb_update_anfordern(sha: str, grund: str) -> None:
+    _rad_merken()
     (DATA_DIR / "selfupdate.req").write_text(f"{sha}\n{grund}\n", encoding="utf-8")
     event(f"Update auf {_vname(sha)} ({grund}): Bots stoppen kurz und starten neu.")
     _dcb_beenden(42)
@@ -393,7 +394,8 @@ async def _upd_loop() -> None:
             if sha and BOT_VERSION not in ("dev", sha[:12]) and not sha.startswith(BOT_VERSION):
                 if _upd["neu"] != sha:
                     _upd.update(neu=sha, seit=time.time())
-                spielt = any(p.get("cur") and not p.get("pause_t") for p in _dc_player.values())
+                # Radio zählt nicht: es läuft endlos und geht nach dem Update von selbst weiter
+                spielt = any(p.get("cur") and not p["cur"].get("radio") and not p.get("pause_t") for p in _dc_player.values())
                 nacht = _dt.datetime.now(_tz()).hour == 4
                 if DCB_AUTOUPDATE and (not spielt or (nacht and time.time() - _upd["seit"] > 6 * 3600)):
                     dcb_update_anfordern(sha, "automatisch")
@@ -1596,6 +1598,886 @@ async def _dca_sync_rein(j: dict, raus: dict) -> None:  # noqa: F811 - + Einstel
         if cid and cid not in fertig:
             _kv_set("xb_fertig", (fertig + [cid])[-100:])
             b.befehl(str(c.get("aktion") or ""))
+
+
+# ---------------- Webradio: Senderliste, Knöpfe, Autostart, Pause im leeren Kanal (26.12.2026) ----------------
+# Die Liste (höchstens 16) kommt von devsven.de › Discord-Bots › Webradio. Ohne Abgleich gelten diese Sender.
+RAD_MAX = 16
+RAD_STD = [{"id": i, "name": n, "genre": g, "farbe": f, "url": u} for i, n, g, f, u in (
+    ("technobase", "TechnoBase.FM", "Techno, Hands Up", "#e11d48", "https://listen.technobase.fm/tunein-mp3-pls"),
+    ("housetime", "HouseTime.FM", "House", "#2563eb", "https://listen.housetime.fm/tunein-mp3-pls"),
+    ("hardbase", "HardBase.FM", "Hardstyle", "#b45309", "https://listen.hardbase.fm/tunein-mp3-pls"),
+    ("trancebase", "TranceBase.FM", "Trance", "#7c3aed", "https://listen.trancebase.fm/tunein-mp3-pls"),
+    ("sunshine", "Sunshine Live", "Electronic", "#ca8a04", "http://stream.sunshine-live.de/live/mp3-192/stream.sunshine-live.de/"),
+    ("iloveradio", "I Love Radio", "Charts, Dance", "#db2777", "https://streams.ilovemusic.de/iloveradio1.mp3"),
+    ("bigfm", "bigFM", "Hip-Hop, Charts", "#059669", "https://stream.bigfm.de/deutschland/mp3-128/radio-browser"),
+    ("1live", "1LIVE", "Pop, NRW", "#0891b2", "https://wdr-1live-live.icecastssl.wdr.de/wdr/1live/live/mp3/128/stream.mp3"),
+    ("swr3", "SWR3", "Pop, Südwest", "#dc2626", "https://liveradio.swr.de/sw282p3/swr3/play.mp3"),
+    ("bayern3", "Bayern 3", "Pop, Bayern", "#0284c7", "https://dispatcher.rndfnk.com/br/br3/live/mp3/mid"),
+    ("antenne", "Antenne Bayern", "Hits", "#1d4ed8", "https://stream.antenne.de/antenne/stream/mp3"),
+    ("rockantenne", "Rock Antenne", "Rock", "#991b1b", "https://stream.rockantenne.de/rockantenne/stream/mp3"),
+    ("radiobob", "Radio BOB!", "Rock", "#9a3412", "https://streams.radiobob.de/bob-live/mp3-192/streams.radiobob.de/"),
+    ("80s80s", "80s80s", "80er", "#a21caf", "https://streams.80s80s.de/web/mp3-192/streams.80s80s.de/"),
+    ("90s90s", "90s90s", "90er", "#0d9488", "http://streams.90s90s.de/pop/mp3-192/streams.90s90s.de/"),
+    ("chillhouse", "Chillhouse", "Chill, Lounge", "#475569", "https://stream.chillhouse-live.com/live"))]
+RAD_TAKT_S = 3.0          # so oft schaut der Wächter nach Ton und Titel
+RAD_STILL_S = 20.0        # so lange kein Ton: Verbindung neu aufbauen
+RAD_WARTEN = (2, 5, 10, 30, 60)   # Sekunden bis zum nächsten Versuch, danach immer RAD_WARTEN_MAX
+RAD_WARTEN_MAX = 300
+RAD_ANZEIGE_S = 20        # Nachricht in Discord höchstens so oft ändern
+RAD_LEER_S = 5.0          # Kanal so lange leer: Radio pausieren
+RAD_MERKEN_S = 12 * 3600  # so lange geht ein von Hand gestarteter Sender beim nächsten Besucher weiter
+RAD_LOG_MAX = 5 << 20
+_rad_halt: dict = {}      # (bid, gid) -> stopp | verlassen | weg: von Hand beendet, nicht von selbst wieder starten
+_rad_sperre: dict = {}    # bid -> Lock: Autostart nie doppelt
+_RAD_FERTIG: contextvars.ContextVar = contextvars.ContextVar("rad_fertig", default=None)
+_RAD_LEISE: contextvars.ContextVar = contextvars.ContextVar("rad_leise", default=False)
+
+
+def _rad_sauber(liste) -> list[dict]:
+    out, ids = [], set()
+    for x in liste if isinstance(liste, list) else []:
+        if not isinstance(x, dict) or len(out) >= RAD_MAX:
+            continue
+        i = _re.sub(r"[^a-z0-9-]", "", str(x.get("id") or "").lower())[:24]
+        n, u = str(x.get("name") or "").strip()[:40], str(x.get("url") or "").strip()[:400]
+        if not i or i in ids or not n or not _re.match(r"^https?://[^\s\"'<>]+$", u, _re.I):
+            continue
+        ids.add(i)
+        f = str(x.get("farbe") or "")
+        out.append({"id": i, "name": n, "genre": str(x.get("genre") or "").strip()[:30], "url": u,
+                    "farbe": f if _re.fullmatch(r"#[0-9a-fA-F]{6}", f) else "#475569"})
+    return out
+
+
+def _rad_liste() -> list[dict]:
+    return _rad_sauber(_kv_get("discord_radio_sender", []) or []) or RAD_STD
+
+
+def _rad_cfg(b: dict | None) -> dict:
+    r = (b or {}).get("radio")
+    r = r if isinstance(r, dict) else {}
+    an = lambda k, std: r[k] in (True, 1, "1", "an", "true") if k in r else std  # noqa: E731
+    return {"sender": _re.sub(r"[^a-z0-9-]", "", str(r.get("sender") or "").lower())[:24], "kanal": _re.sub(r"\D", "", str(r.get("kanal") or ""))[:22],
+            "an_start": an("an_start", False), "an_beitritt": an("an_beitritt", False), "an_leer": an("an_leer", False), "pause_leer": an("pause_leer", True)}
+
+
+def _rad_schluessel(t: str) -> str:
+    return _re.sub(r"[^a-z0-9]", "", _pc_norm(t))
+
+
+def _rad_finden(name: str, kurzname: bool = True) -> dict | None:
+    """Sender der eigenen Liste mit genau diesem Namen („housetime“, „HouseTime.FM“, „radio bob“). Kurznamen wie „sunshine“ nur, wenn Radio gemeint ist."""
+    k = _rad_schluessel(name)
+    kurz = lambda s: _re.sub(r"^radio|fm$", "", s) or s  # noqa: E731
+    li = _rad_liste()
+    return next((s for s in li if k and (k == _rad_schluessel(s["name"]) or (kurzname and k == s["id"]))), None) \
+        or next((s for s in li if k and kurz(k) == kurz(_rad_schluessel(s["name"]))), None)
+
+
+def _rad_track(s: dict, von: str = "") -> dict:
+    return {"url": s["url"], "titel": f"📻 {s['name']}", "dauer": 0, "von": von, "bild": "", "direkt": True, "live": True, "radio": s["id"]}
+
+
+def _rad_kopf(t: dict) -> dict:
+    """Nur das, was zum Weiterspielen nötig ist (ohne laufende Quelle)."""
+    return {k: t[k] for k in ("url", "titel", "dauer", "von", "bild", "direkt", "live", "radio", "auto") if k in t}
+
+
+def _rad_std_track(b: dict) -> dict | None:
+    s = next((x for x in _rad_liste() if x["id"] == _rad_cfg(b)["sender"]), None)
+    return dict(_rad_track(s, "Autostart"), auto=True) if s else None
+
+
+async def _rad_wunsch(query: str, von: str, quelle: str) -> tuple | None:
+    """Ist der Wunsch ein Radiosender? Dann (Titelliste, Name), sonst None (normale Suche)."""
+    q = (query or "").strip().strip("<>")
+    if quelle == "sender":  # Knopf in Discord oder Kachel auf devsven.de: Nummer aus der Liste
+        s = next((x for x in _rad_liste() if x["id"] == q), None)
+        if not s:
+            raise RuntimeError("Diesen Sender gibt es nicht mehr in der Liste.")
+        return [_rad_track(s, von)], f"📻 {s['name']}"
+    if _re.match(r"^https?://", q, _re.I):
+        if quelle.lower() not in ("radio", "webradio"):
+            return None
+        name = _re.sub(r"^(www|stream|streams|listen)\.", "", _re.split(r"[/:?]", q.split("://", 1)[1])[0])[:60]
+        return [_rad_track({"id": "x", "name": name, "url": q}, von)], f"📻 {name}"
+    wo, rest = _dc_quelle_aus_text(q, quelle)
+    if wo not in ("", "radio", "radio?"):
+        return None
+    s = _rad_finden(rest, bool(wo)) or _rad_finden(q, bool(wo))
+    if s:
+        return [_rad_track(s, von)], f"📻 {s['name']}"
+    if not wo:
+        return None
+    st = await _dc_radio(rest, von)
+    if st:
+        return [dict(st[0], radio="x")], st[0]["titel"]
+    if wo == "radio":
+        raise RuntimeError(f"Einen Radiosender „{rest}“ habe ich nicht gefunden.")
+    return None
+
+
+_rad_prev_resolve = _dc_resolve
+
+
+async def _dc_resolve(query: str, von: str = "", quelle: str = "") -> tuple[list[dict], str]:  # noqa: F811 - + schon gefundener Sender
+    return _RAD_FERTIG.get() or await _rad_prev_resolve(query, von, quelle)
+
+
+# ---- Wer ist im Kanal? ----
+def _rad_menschen(ch) -> int:
+    """Menschen im Sprachkanal. Andere Bots zählen nicht (auch die eigenen Musik-Bots nicht)."""
+    bots = {str(b.get("user_id") or "") for b in _dc_bots()}
+    bots |= {str(getattr(getattr(r.get("client"), "user", None), "id", "")) for r in _dc_run.values()}
+    da = {m.id: m for m in getattr(ch, "members", None) or []}
+    n = 0
+    for uid in set(getattr(ch, "voice_states", None) or {}) | set(da):
+        m = da.get(uid)
+        n += str(uid) not in bots and not getattr(m, "bot", False)
+    return n
+
+
+def _rad_vc(p: dict):
+    cl = (_dc_run.get(p["bid"]) or {}).get("client")
+    g = cl.get_guild(p["gid"]) if cl else None
+    return g.voice_client if g else None
+
+
+def _rad_bleibt(bid: str, g) -> bool:
+    """Bleibt der Bot auch allein im Kanal? Beim Autostart-Kanal immer, sonst solange das Radio ohne Pause weiterlaufen soll."""
+    vc, c = g.voice_client, _rad_cfg(_dc_bot(bid))
+    ch = getattr(vc, "channel", None)
+    if ch is None or _rad_halt.get((bid, g.id)) == "verlassen":
+        return False
+    p = _dc_player.get((bid, g.id)) or {}
+    return bool((c["an_start"] and str(ch.id) == c["kanal"]) or (not c["pause_leer"] and (p.get("cur") or {}).get("radio")))
+
+
+# ---- Ton: eigene Quelle, eigener Wächter, neu verbinden ----
+async def _rad_adresse(url: str) -> str:
+    """Wiedergabelisten (.pls/.m3u) kann ffmpeg nicht: die erste Adresse daraus nehmen."""
+    if not _re.search(r"\.(pls|m3u)(\?|$)", url, _re.I):
+        return url
+    try:
+        async with httpx.AsyncClient(timeout=10, follow_redirects=True) as c, c.stream("GET", url) as r:
+            t = b""
+            async for teil in r.aiter_bytes():
+                t += teil
+                if len(t) > 20000:
+                    break
+        m = _re.search(r"https?://[^\s\"'<>]+", t.decode("utf-8", "replace"), _re.I)
+        return m[0] if m else url
+    except httpx.HTTPError:
+        return url
+
+
+def _rad_quelle(discord, url: str, vol: int, key: str):
+    """Wie _dc_source, aber ausführliches Protokoll: darin steht der laufende Titel (StreamTitle), wenn der Sender ihn schickt."""
+    ff = _ffmpeg() or "ffmpeg"
+    DC_DIR.mkdir(parents=True, exist_ok=True)
+    log_pfad = DC_DIR / f"ton-{_re.sub(r'[^0-9A-Za-z_-]', '', key)[:60] or 'x'}.log"
+    log_pfad.unlink(missing_ok=True)
+    logf = open(log_pfad, "ab")  # noqa: SIM115 (schließt der Zähler; „ab“: Datei darf zwischendurch gekürzt werden)
+    v = max(0, min(200, int(vol))) / 100
+    try:
+        if not discord.opus.is_loaded():
+            discord.opus._load_default()
+    except Exception:  # noqa: BLE001
+        pass
+    before = "-nostdin -hide_banner"
+    if url.lower().startswith("http"):
+        before += " -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 -rw_timeout 15000000"
+    if discord.opus.is_loaded():
+        inner = discord.PCMVolumeTransformer(discord.FFmpegPCMAudio(url, executable=ff, before_options=before, options="-vn -loglevel verbose", stderr=logf), volume=v)
+    else:
+        inner = discord.FFmpegOpusAudio(url, executable=ff, before_options=before, options=f"-vn -af volume={v:.2f} -loglevel verbose", bitrate=128, stderr=logf)
+    return _dc_zaehler_kl(discord)(inner, 0.0, log_pfad, logf, None)
+
+
+def _rad_titel_lesen(src) -> str:
+    """Letzter Titel, den der Sender geschickt hat. Leer, wenn er keinen schickt."""
+    try:
+        with open(src.log_pfad, "rb") as f:
+            gross = f.seek(0, 2)
+            f.seek(max(0, gross - 65536))
+            t = f.read()
+        if gross > RAD_LOG_MAX:
+            os.truncate(src.log_pfad, 0)
+    except OSError:
+        return ""
+    m = _re.findall(rb"StreamTitle\s*:[ \t]*(.*)", t)
+    if not m:
+        return ""
+    try:
+        titel = m[-1].decode("utf-8")
+    except UnicodeDecodeError:  # ältere Sender schicken Latin-1
+        titel = m[-1].decode("latin-1")
+    return _re.sub(r"\s+", " ", titel).strip(" -|")[:150]
+
+
+async def _rad_stumm(p: dict, vc, haengt: bool = False) -> None:
+    """Laufende Quelle beenden, ohne dass ihr after() etwas Neues startet."""
+    p["gen"] += 1
+    src = p.get("_src")
+    try:
+        if vc and (vc.is_playing() or vc.is_paused()):
+            vc.stop()
+    except Exception:  # noqa: BLE001
+        pass
+    if haengt and getattr(src, "_rad", False):  # ffmpeg beenden, sonst wartet der Ton-Faden auf Daten, die nie kommen
+        try:
+            await asyncio.to_thread(src.cleanup)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+_rad_prev_start = _dc_start_source
+
+
+async def _dc_start_source(p: dict, vc, info: dict, start: float, versuch: int = 0) -> None:  # noqa: F811 - Radio bekommt einen eigenen Wächter
+    cur = p.get("cur") or {}
+    p["rad_titel"] = ""
+    alt = p.get("_src")
+    if not cur.get("radio"):
+        await _rad_prev_start(p, vc, info, start, versuch)
+        if getattr(alt, "_rad", False):
+            asyncio.ensure_future(_rad_anzeige(p))
+        return
+    discord = _dc_lib()
+    await _rad_stumm(p, vc)
+    p["gen"] += 1
+    gen = p["gen"]
+    url = await _rad_adresse(str(info["stream"]))
+    if p["gen"] != gen or p.get("cur") is not cur:
+        return  # inzwischen gestoppt oder etwas anderes gewählt
+    loop = asyncio.get_running_loop()
+    src = _rad_quelle(discord, url, p["vol"], f"{p['bid']}-{p['gid']}")
+    src._rad = True
+
+    def _after(err):
+        if err:
+            print(f"[Discord] Radio: {err!r}", flush=True)
+        if p["gen"] == gen:
+            loop.call_soon_threadsafe(lambda: asyncio.ensure_future(_rad_abgerissen(p, gen)))
+
+    p["_src"], p["_src_gen"], p["t0"], p["pause_t"] = src, gen, time.time(), 0.0
+    p["rad_letzt"], p["rad_kanal"] = _rad_kopf(cur), str(getattr(getattr(vc, "channel", None), "id", ""))
+    vc.play(src, after=_after)
+    asyncio.ensure_future(_rad_waechter(p, gen, src))
+    asyncio.ensure_future(_dc_dave_pruefen(vc))
+    asyncio.ensure_future(_rad_anzeige(p))
+
+
+async def _rad_waechter(p: dict, gen: int, src) -> None:
+    """Solange der Sender läuft: kommt noch Ton? Wie heißt der Titel? Darf der Bot sprechen?"""
+    letzt, seit, geprueft, gezeigt = 0, time.time(), False, 0.0
+    while True:
+        await asyncio.sleep(RAD_TAKT_S)
+        if p["gen"] != gen:
+            return
+        if p.get("pause_t"):
+            seit = time.time()
+            continue
+        if src.frames != letzt:
+            letzt, seit = src.frames, time.time()
+            if letzt > 500:  # 10 s Ton: Verbindung steht
+                p["rad_n"] = 0
+            if not geprueft:
+                geprueft, vc = True, _rad_vc(p)
+                hin = _dc_sprech_hinweis(vc.guild, vc.channel) if vc and getattr(vc, "guild", None) else ""
+                p["fehler"] = hin or ""
+                if hin:
+                    print(f"[Discord] Radio läuft, aber: {hin}", flush=True)
+                    if not (p.get("cur") or {}).get("auto"):
+                        await _dc_say(p, f"🔇 {hin}")
+        elif time.time() - seit > RAD_STILL_S:
+            asyncio.ensure_future(_rad_abgerissen(p, gen))
+            return
+        t = _rad_titel_lesen(src)
+        if _rad_schluessel(t).startswith(_rad_schluessel((p.get("cur") or {}).get("titel") or "") or "-"):
+            t = ""  # manche schicken nur ihren eigenen Namen („80s80s Digital Web“)
+        if t != p.get("rad_titel"):
+            p["rad_titel"], gezeigt = t, gezeigt or -1.0
+        if gezeigt < 0 or (gezeigt and t != p.get("_rad_gezeigt") and time.time() - gezeigt > RAD_ANZEIGE_S):
+            gezeigt, p["_rad_gezeigt"] = time.time(), t
+            await _rad_anzeige(p)
+
+
+async def _rad_abgerissen(p: dict, gen: int) -> None:
+    """Der Sender ist weg: neu verbinden, mit immer längeren Pausen. Warten Musikwünsche, spielen nach 3 Versuchen die."""
+    t = p.get("cur") or {}
+    if p["gen"] != gen or not t.get("radio"):
+        return
+    log = _dc_ff_log(p.get("_src"))
+    await _rad_stumm(p, _rad_vc(p), haengt=True)
+    p["rad_n"] = n = int(p.get("rad_n") or 0) + 1
+    name = str(t.get("titel") or "").replace("📻 ", "")
+    p["fehler"], p["rad_titel"] = f"{name} antwortet gerade nicht, ich verbinde neu (Versuch {n}).", ""
+    if n in (1, 3) or n % 20 == 0:
+        print(f"[Discord] Radio {name}: Verbindung weg, Versuch {n}. {log[-300:]}", flush=True)
+    if n == 3:
+        if not t.get("auto"):
+            await _dc_say(p, f"📻 {name} antwortet gerade nicht. Ich versuche es weiter" + (" und spiele solange die Warteschlange." if p["queue"] else "."))
+        if p["queue"]:
+            p["_skip"] = True
+            return await _dc_play_next(p)
+    gen = p["gen"]
+    await asyncio.sleep(RAD_WARTEN[n - 1] if n <= len(RAD_WARTEN) else RAD_WARTEN_MAX)
+    if p["gen"] == gen and p.get("cur") is t:
+        await _rad_los(p, t)
+
+
+async def _rad_los(p: dict, t: dict) -> bool:
+    """Sender in der bestehenden Sprachverbindung starten."""
+    vc = _rad_vc(p)
+    if not vc:  # Sprachverbindung ganz weg: sobald jemand im Kanal ist, holt _rad_abgleich den Bot zurück
+        p["cur"], p["rad_pause"] = None, {"track": _rad_kopf(t), "kanal": p.get("rad_kanal") or "", "t": time.time()}
+        return False
+    p["cur"] = t
+    if vc.is_connected():
+        try:
+            t["_info"] = await asyncio.to_thread(_dc_stream_sync, t)
+            await _dc_start_source(p, vc, t["_info"], 0.0)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            print(f"[Discord] Radio starten: {exc!r}", flush=True)
+    p["gen"] += 1
+    asyncio.ensure_future(_rad_abgerissen(p, p["gen"]))
+    return False
+
+
+# ---- Warteschlange: Radio läuft endlos, Wünsche gehen vor, danach geht es weiter ----
+_rad_prev_next = _dc_play_next
+
+
+async def _dc_play_next(p: dict, nachricht: bool = True) -> None:  # noqa: F811 - + Radio
+    cur, q = p.get("cur") or {}, p["queue"]
+    skip, zurueck, b = p.get("_skip"), p.get("_zurueck"), _dc_bot(p["bid"]) or {}
+    war = cur if cur.get("radio") else None
+    if war and not zurueck:  # Sender nie wieder anstellen (Wiederholen), nur in den Verlauf
+        p["cur"] = None
+        p.setdefault("verlauf", []).append(_rad_kopf(war))
+        if skip and not q:  # „Nächster“ beim Radio: nächster Sender der Liste
+            li = _rad_liste()
+            i = next((n for n, s in enumerate(li) if s["id"] == war["radio"]), -1)
+            q.append(_rad_track(li[(i + 1) % len(li)], war.get("von") or ""))
+        else:
+            p["_rad_davor"] = _rad_kopf(war)
+    elif not q and not zurueck and not (cur and (p.get("loop") == "liste" or (p.get("loop") == "titel" and not skip) or p.get("_hinten"))) \
+            and _rad_cfg(b)["an_leer"] and not _rad_halt.get((p["bid"], p["gid"])):
+        t = p.get("rad_letzt") or _rad_std_track(b)  # Warteschlange leer: zuletzt gehörter, sonst eingestellter Sender
+        if t:
+            q.append(_rad_kopf(t))
+            p["_fehl_folge"], nachricht = 0, False
+    p["rad_n"] = 0
+    await _rad_prev_next(p, nachricht and not _RAD_LEISE.get())
+    if p.get("cur"):
+        p.pop("_rad_davor", None)
+
+
+_rad_prev_pausef = _dc_pause_fehler
+
+
+async def _dc_pause_fehler(p: dict, vc) -> None:  # noqa: F811 - Wunsch geht nicht: statt Stille läuft das Radio weiter
+    await _rad_prev_pausef(p, vc)
+    b = _dc_bot(p["bid"]) or {}
+    t = p.pop("_rad_davor", None) or (_rad_cfg(b)["an_leer"] and (p.get("rad_letzt") or _rad_std_track(b)))
+    if t and not _rad_halt.get((p["bid"], p["gid"])):
+        fehler = p.get("fehler")
+        await _rad_los(p, _rad_kopf(t))
+        p["fehler"] = fehler
+
+
+_rad_prev_pick = _dc_pick_channel
+
+
+def _dc_pick_channel(b: dict, cl, server: str = "", kanal: str = "", member=None) -> tuple:  # noqa: F811 - devsven.de schickt Nummern statt Namen
+    ch = _dc_voice_by_id(cl, kanal) if _re.fullmatch(r"\d{5,}", str(kanal or "")) else None
+    if ch is not None and not (member is not None and getattr(getattr(member, "voice", None), "channel", None)):
+        return ch.guild, ch
+    g = next((x for x in cl.guilds if str(x.id) == str(server)), None) if server else None
+    return _rad_prev_pick(b, cl, g.name if g else server, kanal, member)
+
+
+def _rad_wohin(b: dict, cl) -> str:
+    """Sender von der Webseite ohne Kanal: wo der Besitzer ist, sonst wo der Bot schon Zuhörer hat, sonst der Autostart-Kanal."""
+    if _dc_owner_voice(cl):
+        return ""
+    vc = next((g.voice_client for g in cl.guilds if g.voice_client and g.voice_client.channel and _rad_menschen(g.voice_client.channel)), None)
+    return str(vc.channel.id) if vc else _rad_cfg(b)["kanal"]
+
+
+_rad_prev_kern = _dc_play_kern
+
+
+async def _dc_play_kern(query: str, bot: str = "", server: str = "", kanal: str = "", von: str = "Jarvis", quelle: str = "",  # noqa: F811 - + Radio
+                        member=None, text_ch: int = 0, sofort: bool = False) -> dict:
+    b = _dc_bot(bot)
+    if not b or not _dc_kann_musik(b):
+        return await _rad_prev_kern(query, bot, server, kanal, von, quelle, member, text_ch, sofort)
+    try:
+        fertig = await _rad_wunsch(query, von, quelle)
+    except RuntimeError as exc:
+        return {"fehler": str(exc)[:300]}
+    _b, cl = _dc_client(b["id"])
+    if quelle == "sender" and cl and not kanal and member is None:
+        kanal = _rad_wohin(b, cl)
+    g = _dc_pick_channel(b, cl, server, kanal, member)[0] if cl and cl.guilds else None
+    p = _dc_player.get((b["id"], g.id)) if g else None
+    laeuft = bool(p and (p.get("cur") or {}).get("radio"))
+    alt = []
+    if fertig or laeuft:  # Sender starten sofort, Wünsche unterbrechen das Radio sofort. Die übrige Liste bleibt.
+        sofort = True
+        vc = g.voice_client if g else None
+        if p and not (p.get("cur") and vc and (vc.is_playing() or vc.is_paused())):
+            alt, p["queue"][:] = p["queue"][:], []
+    tok = _RAD_FERTIG.set(fertig)
+    try:
+        r = await _rad_prev_kern(query, b["id"], server, kanal, von, quelle, member, text_ch, sofort)
+    finally:
+        _RAD_FERTIG.reset(tok)
+        if alt:
+            p["queue"].extend(alt)
+    if not r.get("ok"):
+        return r
+    p = _dc_find_player(b["id"], g.id if g else 0)
+    if not p:
+        return r
+    _rad_halt.pop((b["id"], p["gid"]), None)
+    p["rad_pause"] = None
+    if fertig and _rad_cfg(b)["pause_leer"] and (p.get("cur") or {}).get("radio"):
+        vc = _rad_vc(p)
+        if vc and vc.channel and not _rad_menschen(vc.channel):
+            await _rad_pausieren(p, vc)
+            return {"ok": True, "titel": r.get("titel"), "meldung": f"{fertig[1]} ist gewählt. Im Kanal „{vc.channel.name}“ ist gerade niemand, das Radio startet, sobald jemand kommt."}
+    return r
+
+
+# ---- Leerer Kanal: Pause und weiter ----
+async def _rad_pausieren(p: dict, vc) -> None:
+    cur = p.get("cur") or {}
+    p["rad_pause"] = {"track": _rad_kopf(cur), "kanal": str(vc.channel.id), "t": time.time()}
+    p["cur"], p["rad_titel"], p["fehler"] = None, "", ""
+    await _rad_stumm(p, vc)
+    await _rad_anzeige(p)
+
+
+async def _rad_auto(b: dict, ch, track: dict) -> bool:
+    """Sender ohne Zutun starten: Autostart, Beitritt, Ende der Pause. Schreibt nichts in den Chat."""
+    sp = _rad_sperre.setdefault(b["id"], asyncio.Lock())
+    if sp.locked():
+        return False
+    async with sp:
+        g = ch.guild
+        p = _dc_p(b["id"], g.id)
+        vc = g.voice_client
+        if p.get("cur") or (vc and (vc.is_playing() or vc.is_paused())):
+            return False  # läuft schon etwas
+        if vc and vc.is_connected() and vc.channel and vc.channel.id != ch.id and _rad_menschen(vc.channel):
+            return False  # wird gerade woanders gebraucht
+        await _dc_verbinden(ch)
+        await _dc_sprechen_lassen(g, ch)
+        if p.get("cur"):
+            return False  # jemand war während des Verbindens schneller
+        p["kanal_name"] = ch.name
+        track = _rad_kopf(track)
+        if _rad_cfg(b)["pause_leer"] and not _rad_menschen(ch):
+            p["rad_pause"] = {"track": track, "kanal": str(ch.id), "t": time.time()}
+            return True
+        p["rad_pause"], p["rad_n"] = None, 0
+        await _rad_los(p, track)
+        event(f"Discord: {track.get('titel')} auf {b.get('name')} in {ch.name}")
+        return True
+
+
+async def _rad_abgleich(b: dict, cl, g) -> None:
+    """Passt das Radio zu den Leuten im Kanal? Niemand da: Pause. Wieder jemand da: weiter."""
+    p, vc, c = _dc_player.get((b["id"], g.id)), g.voice_client, _rad_cfg(b)
+    if not p:
+        return
+    if (p.get("cur") or {}).get("radio"):
+        if c["pause_leer"] and not p.get("pause_t") and vc and vc.is_connected() and vc.channel and not _rad_menschen(vc.channel):
+            await _rad_pausieren(p, vc)
+        return
+    rp = p.get("rad_pause")
+    if not rp or p.get("cur"):
+        return
+    ch = _dc_voice_by_id(cl, rp["kanal"])
+    fest = (c["an_start"] or c["an_beitritt"]) and rp["kanal"] == c["kanal"]
+    if ch is None or (not fest and time.time() - rp["t"] > RAD_MERKEN_S):
+        p["rad_pause"] = None
+    elif _rad_menschen(ch) or not c["pause_leer"]:
+        await _rad_auto(b, ch, rp["track"])
+
+
+async def _rad_sprache(b: dict, cl, member, before, after) -> None:
+    """Jemand kommt oder geht."""
+    g, c, k = member.guild, _rad_cfg(b), (b["id"], member.guild.id)
+    rein = after.channel if not before.channel or not after.channel or after.channel.id != before.channel.id else None
+    raus = before.channel if rein is not None or not after.channel else None
+    mensch = member.id != cl.user.id and not member.bot
+    if mensch and rein is not None:
+        await _rad_abgleich(b, cl, g)
+        p = _dc_player.get(k) or {}
+        aj = _dca_cfg(b)["auto_join"]
+        if c["an_beitritt"] and str(rein.id) == c["kanal"] and not p.get("cur") and _rad_halt.get(k) not in ("stopp", "verlassen") \
+                and not (aj["an"] and _dca_ch(g, aj["kanal"], "sprache") == rein):  # „Musik Auto-Join“ für denselben Kanal hat Vorrang
+            t = p.get("rad_letzt") or _rad_std_track(b)
+            if t:
+                await _rad_auto(b, rein, dict(t, auto=True))
+    if raus is not None or not mensch:
+        await asyncio.sleep(RAD_LEER_S)
+        if raus is not None and not _rad_menschen(raus) and k in _rad_halt:  # alle weg: beim nächsten Besucher darf es wieder von selbst losgehen
+            _rad_halt.pop(k) if _rad_halt[k] == "stopp" else _rad_halt.update({k: "weg"})
+        await _rad_abgleich(b, cl, g)
+
+
+_rad_prev_voice = _DCA_EV["voice"]
+
+
+async def _rad_ev_voice(b, cl, member, before, after) -> None:
+    if _dc_kann_musik(b) and getattr(before.channel, "id", 0) != getattr(after.channel, "id", 0):
+        t = asyncio.ensure_future(_rad_sprache(b, cl, member, before, after))
+        t.add_done_callback(lambda x: x.cancelled() or not x.exception() or print(f"[Discord] Radio im Kanal: {x.exception()!r}", flush=True))
+    await _rad_prev_voice(b, cl, member, before, after)
+
+
+_DCA_EV["voice"] = _rad_ev_voice
+_rad_prev_client = _dc_make_client
+
+
+def _dc_make_client(b: dict, discord, intents_msg: bool, intents_mem: bool = False):  # noqa: F811 - im Radio-Kanal auch allein bleiben
+    cl = _rad_prev_client(b, discord, intents_msg, intents_mem)
+    bid, normal = b["id"], cl.on_voice_state_update
+
+    async def on_voice_state_update(member, before, after):
+        selbst = member.id == cl.user.id
+        if selbst and after.channel is None:
+            return await normal(member, before, after)
+        if selbst and before.channel is None:
+            await asyncio.sleep(8)  # gerade erst beigetreten: der Sender steht noch nicht fest
+        if _rad_bleibt(bid, member.guild):
+            await _dca_ev(bid, "voice", cl, member, before, after)
+        else:
+            await normal(member, before, after)
+
+    cl.on_voice_state_update = on_voice_state_update
+    return cl
+
+
+# ---- Autostart beim Bot-Start, weiter nach einem Update ----
+def _rad_merken() -> None:
+    """Vor einem Update: welcher Sender läuft (oder wartet) wo?"""
+    li = []
+    for (bid, gid), p in list(_dc_player.items()):
+        t, vc = p.get("cur") or {}, _rad_vc(p)
+        if t.get("radio") and vc and vc.channel:
+            li.append({"bot": bid, "kanal": str(vc.channel.id), "track": _rad_kopf(t)})
+        elif p.get("rad_pause") and not t:
+            li.append({"bot": bid, "kanal": p["rad_pause"]["kanal"], "track": p["rad_pause"]["track"]})
+    _kv_set("discord_radio_weiter", {"t": time.time(), "liste": li})
+
+
+async def _rad_takt(bid: str) -> None:
+    """Beim Online-Gehen und danach alle paar Sekunden."""
+    b, cl = _dc_client(bid)
+    if not cl or not _dc_kann_musik(b):
+        return
+    r, c = _dc_run[b["id"]], _rad_cfg(b)
+    if "rad_soll" not in r:
+        w = _kv_get("discord_radio_weiter", {}) or {}
+        auf = [x for x in w.get("liste") or [] if x.get("bot") == b["id"]] if time.time() - float(w.get("t") or 0) < 900 else []
+        if auf:
+            _kv_set("discord_radio_weiter", dict(w, liste=[x for x in w["liste"] if x.get("bot") != b["id"]]))
+        elif c["an_start"] and _rad_std_track(b):
+            auf = [{"kanal": c["kanal"], "track": _rad_std_track(b)}]
+        r["rad_soll"] = auf
+    for x in list(r["rad_soll"]):
+        ch = _dc_voice_by_id(cl, x["kanal"])
+        if ch is None:
+            r["rad_soll"].remove(x)
+            continue
+        if time.time() < float(x.get("bis") or 0):
+            continue
+        try:
+            await _rad_auto(b, ch, x["track"])
+            r["rad_soll"].remove(x)
+            r["rad_war"] = True
+        except Exception as exc:  # noqa: BLE001
+            x["n"] = n = int(x.get("n") or 0) + 1
+            x["bis"] = time.time() + min(900, 30 * 2 ** (n - 1))
+            if n in (1, 5):
+                print(f"[Discord] Radio-Autostart {b.get('name')} › {ch.name}: {_dc_vgrund(exc)}", flush=True)
+    ch = _dc_voice_by_id(cl, c["kanal"]) if c["an_start"] and r.get("rad_war") and not r["rad_soll"] else None
+    if ch is not None and not ch.guild.voice_client and not _rad_halt.get((b["id"], ch.guild.id)):  # Verbindung verloren: zurück in den Kanal
+        t = (_dc_player.get((b["id"], ch.guild.id)) or {}).get("rad_letzt") or _rad_std_track(b)
+        if t:
+            r["rad_soll"].append({"kanal": c["kanal"], "track": t, "bis": time.time() + 10})
+    for g in list(cl.guilds):  # falls ein Ereignis verloren ging
+        await _rad_abgleich(b, cl, g)
+
+
+_rad_prev_bleiben = _dc_bleiben
+
+
+async def _dc_bleiben(bid: str, warten: float = 0.0) -> None:  # noqa: F811 - + Radio
+    await _rad_prev_bleiben(bid, warten)
+    r = _dc_run.get(bid)
+    if r is None or r.get("rad_takt"):
+        return
+    r["rad_takt"] = True
+    try:
+        await _rad_takt(bid)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Discord] Radio: {exc!r}", flush=True)
+    finally:
+        r["rad_takt"] = False
+
+
+# ---- Steuern ----
+_rad_prev_control = dc_control
+
+
+async def dc_control(bot: str, aktion: str, wert: float | None = None, gid: int = 0, von: str = "") -> dict:  # noqa: F811 - + Radio
+    b = _dc_bot(bot)
+    p = _dc_find_player(b["id"], gid) if b else None
+    if not p:
+        return await _rad_prev_control(bot, aktion, wert, gid, von)
+    a, vc, cur = _pc_norm(aktion).replace(" ", ""), _rad_vc(p), p.get("cur") or {}
+    name = str((cur or (p.get("rad_pause") or {}).get("track") or {}).get("titel") or "")
+    if a in ("pauseweiter", "playpause"):
+        a = "weiter" if not vc or vc.is_paused() or not vc.is_playing() else "pause"
+    if vc and cur.get("radio") and a in ("weiter", "fortsetzen", "resume", "play"):
+        if p.get("pause_t") or not vc.is_playing():  # live: neu verbinden statt altem Ton aus dem Puffer
+            p["rad_n"] = 0
+            await _rad_los(p, cur)
+        return {"ok": True, "meldung": f"{name} läuft weiter."}
+    if vc and not cur and p.get("rad_pause") and a in ("weiter", "fortsetzen", "resume", "play", "pause", "anhalten") and not p["queue"]:
+        return {"ok": True, "meldung": f"{name} wartet, bis jemand in den Kanal kommt."}
+    ende = {"stop": "stopp", "stopp": "stopp", "leeren": "stopp", "clear": "stopp",
+            "verlassen": "verlassen", "leave": "verlassen", "raus": "verlassen", "trennen": "verlassen"}.get(a)
+    if ende:
+        _rad_halt[(b["id"], p["gid"])] = ende
+        p["rad_pause"], p["rad_titel"] = None, ""
+    r = await _rad_prev_control(b["id"], a, wert, p["gid"], von)
+    if ende:
+        await _rad_anzeige(p)
+    elif cur.get("radio") and "lautstaerke" in r and vc and not hasattr(vc.source, "volume") and not p.get("pause_t"):
+        await _rad_los(p, cur)  # ohne libopus steckt die Lautstärke in ffmpeg
+    return r
+
+
+_rad_prev_verlassen = dc_verlassen
+
+
+async def dc_verlassen(bot: str, server: str = "") -> dict:  # noqa: F811 - + Radio nicht von selbst wieder starten
+    b, cl = _dc_client(bot)
+    for g in cl.guilds if cl else []:
+        if not server or str(g.id) == server:
+            _rad_halt[(b["id"], g.id)] = "verlassen"
+            p = _dc_player.get((b["id"], g.id))
+            if p:
+                p["rad_pause"], p["rad_titel"] = None, ""
+    return await _rad_prev_verlassen(bot, server)
+
+
+# ---- Einstellungen und Stand für devsven.de ----
+DC_FELDER = (*DC_FELDER, "radio")
+_rad_prev_apply, _rad_prev_view, _rad_prev_np = _dc_apply, _dc_view, _dc_np_view
+
+
+def _dc_apply(b: dict, d: dict) -> None:  # noqa: F811 - + Radio
+    _rad_prev_apply(b, d)
+    if isinstance(d.get("radio"), dict):
+        b["radio"] = _rad_cfg({"radio": {**_rad_cfg(b), **d["radio"]}})
+
+
+def _dc_view(b: dict) -> dict:  # noqa: F811 - + Radio
+    return {**_rad_prev_view(b), "radio": _rad_cfg(b)}
+
+
+def _dc_np_view(p: dict) -> dict:  # noqa: F811 - + Radio
+    v = _rad_prev_np(p)
+    if v:
+        rp = p.get("rad_pause") if not p.get("cur") else None
+        v.update(radio=str((p.get("cur") or {}).get("radio") or ""), radio_titel=p.get("rad_titel") or "",
+                 radio_wartet={"id": rp["track"].get("radio"), "titel": rp["track"].get("titel")} if rp else None)
+    return v
+
+
+_rad_prev_rein = _dca_sync_rein
+
+
+async def _dca_sync_rein(j: dict, raus: dict) -> None:  # noqa: F811 - + Senderliste von devsven.de
+    await _rad_prev_rein(j, raus)
+    li = _rad_sauber(j.get("radio_sender"))
+    if li and li != _kv_get("discord_radio_sender", []):
+        _kv_set("discord_radio_sender", li)
+
+
+# ---- Discord: /radio, Knöpfe, Anzeige ----
+_rad_prev_embed, _rad_prev_queue, _rad_prev_help, _rad_prev_msgcmd = _dc_embed, _dc_queue_text, _dc_help, _dc_message_cmd
+
+
+def _dc_embed(discord, p: dict):  # noqa: F811 - + laufender Titel
+    e = _rad_prev_embed(discord, p)
+    if (p.get("cur") or {}).get("radio"):
+        e.description = "📻 Webradio, live" + (f"\n🎵 **{discord.utils.escape_markdown(p['rad_titel'])}**" if p.get("rad_titel") else "")
+    return e
+
+
+def _dc_queue_text(b: dict, gid: int) -> str:  # noqa: F811 - + Radio
+    p = _dc_find_player(b["id"], gid) or {}
+    if not p.get("cur") and p.get("rad_pause"):
+        return f"{p['rad_pause']['track'].get('titel')} wartet, bis jemand in den Kanal kommt."
+    t = _rad_prev_queue(b, gid)
+    if (p.get("cur") or {}).get("radio") and p.get("rad_titel"):
+        kopf, _x, rest = t.partition("\n")
+        t = f"{kopf}\n🎵 {p['rad_titel']}\n{rest}"
+    return t
+
+
+def _dc_help(b: dict) -> str:  # noqa: F811 - + Senderliste
+    return _re.sub(r"📻 `/radio <Sender>` \([^)]*\)", "📻 `/radio` zeigt die Sender zum Antippen, `/radio <Sender>` findet auch andere", _rad_prev_help(b))
+
+
+def _rad_tafel(discord, b: dict, gid: int = 0) -> tuple:
+    """Nachricht mit allen Sendern als Knöpfe. Die Knöpfe gehen auch nach einem Neustart (custom_id „rad:…“)."""
+    p = _dc_find_player(b["id"], gid) or {}
+    cur, rp, md = p.get("cur") or {}, p.get("rad_pause") or {}, discord.utils.escape_markdown
+    jetzt = cur.get("radio") or (rp.get("track") or {}).get("radio") if not cur or cur.get("radio") else ""
+    if cur.get("radio"):
+        text = f"Jetzt läuft: **{md(cur['titel'].replace('📻 ', ''))}**" + (f"\n🎵 {md(p['rad_titel'])}" if p.get("rad_titel") else "")
+    elif rp and not cur:
+        text = f"**{md(rp['track']['titel'].replace('📻 ', ''))}** wartet, bis jemand in den Kanal kommt."
+    else:
+        text = "Tippe auf einen Sender, dann komme ich in deinen Sprachkanal."
+    e = discord.Embed(title="📻 Webradio", description=text, color=0x22C55E if cur.get("radio") else 0x3FB6FF)
+    e.set_footer(text="Andere Sender: /radio und den Namen dazu")
+    v = discord.ui.View(timeout=None)
+    for n, s in enumerate(_rad_liste()):
+        v.add_item(discord.ui.Button(label=s["name"], custom_id=f"rad:{s['id']}", row=n // 4,
+                                     style=discord.ButtonStyle.success if s["id"] == jetzt else discord.ButtonStyle.secondary))
+    v.add_item(discord.ui.Button(label="Stopp", emoji="⏹️", custom_id="rad:!stop", row=4, style=discord.ButtonStyle.danger, disabled=not jetzt))
+    return e, v
+
+
+async def _rad_anzeige(p: dict) -> None:
+    """Sendertafel und „Jetzt läuft“ in Discord auf den neuen Stand bringen."""
+    discord, b = _dc_lib(), _dc_bot(p["bid"])
+    if not b:
+        return
+    tafel, msg = p.get("rad_tafel"), p.get("msg")
+    if tafel:
+        try:
+            e, v = _rad_tafel(discord, b, p["gid"])
+            await tafel.edit(embed=e, view=v)
+        except Exception:  # noqa: BLE001 - Nachricht gelöscht oder kein Zugriff mehr
+            if p.get("rad_tafel") is tafel:
+                p["rad_tafel"] = None
+    if msg and (p.get("cur") or {}).get("radio") and p.get("rad_msg_fuer") == (msg.id, p["cur"].get("titel")):
+        try:
+            await msg.edit(embed=_dc_embed(discord, p))
+        except Exception:  # noqa: BLE001
+            p["rad_msg_fuer"] = None
+
+
+_rad_prev_npmsg = _dc_np_msg
+
+
+async def _dc_np_msg(p: dict) -> None:  # noqa: F811 - merkt sich, zu welchem Sender die Nachricht gehört
+    alt = p.get("msg")
+    await _rad_prev_npmsg(p)
+    if p.get("msg") is not None and p["msg"] is not alt:
+        p["rad_msg_fuer"] = (getattr(p["msg"], "id", 0), (p.get("cur") or {}).get("titel"))
+
+
+async def _rad_klick(b: dict, inter, was: str) -> None:
+    stopp = was == "!stop"
+    if not _dc_kann_musik(b) or _dc_stufe(b, inter.user, "musik") < (2 if stopp else 1):
+        return await inter.response.send_message("Musik steuern darf deine Gruppe nicht." if stopp else "Musik darf deine Gruppe hier nicht.", ephemeral=True)
+    await inter.response.defer()
+    gid, wer = inter.guild_id or 0, inter.user.display_name
+    if stopp:
+        r = await dc_control(b["id"], "stop", None, gid, wer)
+    else:
+        tok = _RAD_LEISE.set(True)  # die Tafel zeigt schon, was läuft
+        try:
+            r = await dc_play(was, b["id"], von=wer, quelle="sender", member=inter.user if inter.guild else None, text_ch=inter.channel_id or 0)
+        finally:
+            _RAD_LEISE.reset(tok)
+    p = _dc_find_player(b["id"], gid)
+    if p and inter.message is not None:
+        p["rad_tafel"] = inter.message
+    e, v = _rad_tafel(_dc_lib(), b, gid)
+    await inter.edit_original_response(embed=e, view=v)
+    if r.get("fehler"):
+        await inter.followup.send(r["fehler"][:1900], ephemeral=True)
+
+
+_rad_prev_inter = _DCA_EV["interaction"]
+
+
+async def _rad_ev_inter(b, cl, inter):
+    cid = str((getattr(inter, "data", None) or {}).get("custom_id") or "")
+    if not cid.startswith("rad:"):
+        return await _rad_prev_inter(b, cl, inter)
+    await _rad_klick(b, inter, cid[4:])
+
+
+_DCA_EV["interaction"] = _rad_ev_inter
+_rad_prev_cmds = _dc_commands
+
+
+def _dc_commands(cl, bid: str, discord, app_commands) -> None:  # noqa: F811 - /radio ohne Namen zeigt die Sender
+    _rad_prev_cmds(cl, bid, discord, app_commands)
+    tree = cl.tree
+    tree.remove_command("radio")
+
+    @tree.command(name="radio", description="Webradio: Sender zum Antippen zeigen oder einen Sender abspielen")
+    @app_commands.describe(sender="leer = Senderliste, sonst Name (auch andere Sender) oder Stream-Adresse")
+    async def radio(inter, sender: str = ""):
+        b = _dc_bot(bid) or {}
+        if not _dc_kann_musik(b):
+            return await inter.response.send_message(f"Ich bin {_dc_typ_text(b)} da. 🙂", ephemeral=True)
+        if _dc_stufe(b, inter.user, "musik") < 1:
+            return await inter.response.send_message("Musik darf deine Gruppe hier nicht.", ephemeral=True)
+        if not sender.strip():
+            e, v = _rad_tafel(discord, b, inter.guild_id or 0)
+            await inter.response.send_message(embed=e, view=v)
+            p = _dc_find_player(bid, inter.guild_id or 0)
+            if p and inter.guild:
+                m = await inter.original_response()
+                p["rad_tafel"] = inter.channel.get_partial_message(m.id) if hasattr(inter.channel, "get_partial_message") else m
+            return
+        await inter.response.defer(thinking=True)
+        r = await dc_play(sender, bid, von=inter.user.display_name, quelle="radio", member=inter.user if inter.guild else None, text_ch=inter.channel_id or 0)
+        await inter.followup.send((r.get("meldung") or r.get("fehler") or "?")[:1990])
+
+    @radio.autocomplete("sender")
+    async def _radio_vorschlag(inter, text: str):
+        k = _rad_schluessel(text)
+        return [app_commands.Choice(name=f"{s['name']} ({s['genre']})" if s["genre"] else s["name"], value=s["name"])
+                for s in _rad_liste() if k in _rad_schluessel(s["name"] + s["genre"])][:25]
+
+
+async def _dc_message_cmd(b: dict, msg, text: str) -> str | None:  # noqa: F811 - + !radio
+    pre = b.get("prefix") or "!"
+    m = _re.match(r"^(?:web)?radio\b\s*(.*)$", text.strip()[len(pre):], _re.I | _re.S) if text.strip().startswith(pre) else None
+    if not m or not _dc_kann_musik(b):
+        return await _rad_prev_msgcmd(b, msg, text)
+    if _dc_stufe(b, msg.author, "musik") < 1:
+        return "Musik darf deine Gruppe hier nicht."
+    if m[1].strip():
+        r = await dc_play(m[1].strip(), b["id"], von=msg.author.display_name, quelle="radio", member=msg.author if msg.guild else None, text_ch=msg.channel.id)
+        return r.get("meldung") or r.get("fehler")
+    gid = getattr(msg.guild, "id", 0)
+    e, v = _rad_tafel(_dc_lib(), b, gid)
+    gesendet, p = await msg.channel.send(embed=e, view=v), _dc_find_player(b["id"], gid)
+    if p:
+        p["rad_tafel"] = gesendet
+    return None
 
 
 if __name__ == "__main__":
