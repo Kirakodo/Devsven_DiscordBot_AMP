@@ -125,6 +125,9 @@ def config_werte(e: dict) -> dict:
     return {("session", "remote-address"): e["adresse"], ("session", "remote-port"): str(e["port"]), ("session", "query-server"): e["abfragen"],
             ("friend-sync", "auto-friend"): e["annehmen"], ("friend-sync", "initial-invite"): e["einladen"],
             ("friend-sync", "expiry", "enabled"): e["inaktive"],
+            # Vorgabe des Programms ist false: Dann fehlen in der Anfrage alle IPv6-Adressen des Spielers. Klappt UDP über IPv4
+            # nicht (Firewall, geteilte IPv4 beim Anbieter), meldet die Switch „Door“.
+            ("session", "allow-ipv6"): True,
             ("debug-mode",): False}  # Debug schreibt Anmelde-Tokens der Spieler ins Protokoll
 
 
@@ -429,6 +432,9 @@ class XboxBot:
                 raise RuntimeError("Das Programm hat keine config.yml angelegt")
             self._notiz("info", "config.yml angelegt")
         neu, fehlt = config_setzen(cfg.read_text(encoding="utf-8"), config_werte(self.e))
+        if "session.allow-ipv6" in fehlt:  # ältere config.yml ohne diese Zeile: trotzdem starten
+            fehlt.remove("session.allow-ipv6")
+            melde("allow-ipv6 fehlt in der config.yml, Beitritt nur über IPv4")
         if fehlt:
             raise RuntimeError("In der config.yml fehlt: " + ", ".join(fehlt))
         self._schreiben("config.yml", neu)

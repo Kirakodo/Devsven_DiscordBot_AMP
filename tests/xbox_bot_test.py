@@ -62,6 +62,7 @@ session:
 
   remote-port: auto
   query-server: true
+  allow-ipv6: false
   session-info:
     host-name: Test
 friend-sync:
@@ -201,6 +202,7 @@ def main():
     check(e["adresse"] == "amp.devsven.de" and e["port"] == 19132 and e["inaktive"] is True and "fremd" not in e, f"Ungültiges fällt auf die Vorgabe: {e}")
     neu, fehlt = xb.config_setzen(CONFIG, xb.config_werte(xb.einstellungen_sauber({})))
     check(not fehlt and "remote-address: amp.devsven.de" in neu and "remote-port: 19132" in neu and "    enabled: false\n    days: 15" in neu, "Ziel und „Inaktive entfernen“ stehen in der config.yml")
+    check("  allow-ipv6: true" in neu, "Beitritt auch über IPv6")
     check(neu.count("# Kommentar mit remote-address: bleibt") == 1 and "    enabled: true\n\n    debug-mode: true" in neu, "Kommentare und mehrzeilige Texte bleiben")
     check(xb.config_setzen("session:\n  a: 1", {("session", "remote-address"): "x"})[1] == ["session.remote-address"], "Fehlende Schlüssel werden gemeldet, nicht geraten")
 
