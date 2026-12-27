@@ -11557,6 +11557,7 @@ def _rad_wohin(b: dict, cl) -> str:
 
 
 _rad_prev_kern = _dc_play_kern
+_rad_startet: dict = {}   # Bot -> laufende Starts. Solange greifen Leer-Pause, 24/7-Kanal und Autostart nicht dazwischen (27.12.2026)
 
 
 async def _dc_play_kern(query: str, bot: str = "", server: str = "", kanal: str = "", von: str = "Jarvis", quelle: str = "",  # noqa: F811 - + Radio
@@ -11581,9 +11582,17 @@ async def _dc_play_kern(query: str, bot: str = "", server: str = "", kanal: str 
         if p and not (p.get("cur") and vc and (vc.is_playing() or vc.is_paused())):
             alt, p["queue"][:] = p["queue"][:], []
     tok = _RAD_FERTIG.set(fertig)
+    _rad_startet[b["id"]] = _rad_startet.get(b["id"], 0) + 1
     try:
-        r = await _rad_prev_kern(query, b["id"], server, kanal, von, quelle, member, text_ch, sofort)
+        for _ in range(2 if fertig else 1):
+            r = await _rad_prev_kern(query, b["id"], server, kanal, von, quelle, member, text_ch, sofort)
+            if not str(r.get("fehler") or "").endswith("ließ sich nicht abspielen."):
+                break  # läuft, oder es gibt einen Grund
+            print(f"[Discord] {r['fehler']} Kein Grund bekannt, Sprachverbindung: "
+                  f"{'da' if g and g.voice_client and g.voice_client.is_connected() else 'weg'}", flush=True)
+            r = {"fehler": r["fehler"][:-1] + ". Grund: Die Sprachverbindung ist beim Start abgebrochen. Bitte noch einmal versuchen."}
     finally:
+        _rad_startet[b["id"]] -= 1
         _RAD_FERTIG.reset(tok)
         if alt:
             p["queue"].extend(alt)
@@ -11614,7 +11623,7 @@ async def _rad_pausieren(p: dict, vc) -> None:
 async def _rad_auto(b: dict, ch, track: dict) -> bool:
     """Sender ohne Zutun starten: Autostart, Beitritt, Ende der Pause. Schreibt nichts in den Chat."""
     sp = _rad_sperre.setdefault(b["id"], asyncio.Lock())
-    if sp.locked():
+    if sp.locked() or _rad_startet.get(b["id"]):
         return False
     async with sp:
         g = ch.guild
@@ -11642,8 +11651,8 @@ async def _rad_auto(b: dict, ch, track: dict) -> bool:
 async def _rad_abgleich(b: dict, cl, g) -> None:
     """Passt das Radio zu den Leuten im Kanal? Niemand da: Pause. Wieder jemand da: weiter."""
     p, vc, c = _dc_player.get((b["id"], g.id)), g.voice_client, _rad_cfg(b)
-    if not p:
-        return
+    if not p or _rad_startet.get(b["id"]):
+        return  # startet gerade: _dc_play_kern prüft danach selbst, ob jemand da ist
     if (p.get("cur") or {}).get("radio"):
         if c["pause_leer"] and not p.get("pause_t") and vc and vc.is_connected() and vc.channel and not _rad_menschen(vc.channel):
             await _rad_pausieren(p, vc)
@@ -11701,8 +11710,15 @@ def _dc_make_client(b: dict, discord, intents_msg: bool, intents_mem: bool = Fal
 
     async def on_voice_state_update(member, before, after):
         selbst = member.id == cl.user.id
-        if selbst and after.channel is None:
-            return await normal(member, before, after)
+        if selbst and after.channel is None:  # Aufräumen sofort, nicht erst nach dem Protokoll: sonst trifft es den nächsten Sender
+            if (_dc_bot(bid) or {}).get("bleiben_kanal"):
+                asyncio.ensure_future(_dc_bleiben(bid, warten=5.0))
+            vc, p = member.guild.voice_client, _dc_player.get((bid, member.guild.id))
+            if p and vc and vc.channel and not _rad_startet.get(bid):
+                p["queue"].clear()
+                p["cur"] = None
+                p["gen"] += 1
+            return await _dca_ev(bid, "voice", cl, member, before, after)
         if selbst and before.channel is None:
             await asyncio.sleep(8)  # gerade erst beigetreten: der Sender steht noch nicht fest
         if _rad_bleibt(bid, member.guild):
@@ -11770,7 +11786,11 @@ _rad_prev_bleiben = _dc_bleiben
 
 
 async def _dc_bleiben(bid: str, warten: float = 0.0) -> None:  # noqa: F811 - + Radio
-    await _rad_prev_bleiben(bid, warten)
+    if warten:
+        await asyncio.sleep(warten)
+    if _rad_startet.get(bid):
+        return  # nicht gleichzeitig verbinden, der nächste Takt holt es nach
+    await _rad_prev_bleiben(bid)
     r = _dc_run.get(bid)
     if r is None or r.get("rad_takt"):
         return
