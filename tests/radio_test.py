@@ -472,6 +472,72 @@ async def main():
     check(r.get("ok") and g.voice_client.channel.name == "Party", "gewählter Kanal (Nummer von devsven.de) gilt")
     g.voice_channels[0].id = 11
 
+    # --- 27.12.: „… ließ sich nicht abspielen.“ bei allen Sendern: leerer Kanal, während der Abgleich läuft ---
+    b, cl, g = neu(kanal="11")
+    senden, an = Text.send, True
+
+    async def langsam(self, *a, **k):  # Discord braucht für jede Nachricht einen Moment
+        await asyncio.sleep(0.4)
+        return await senden(self, *a, **k)
+
+    async def takt():
+        while an:
+            await asyncio.sleep(0.05)
+            await h._rad_takt(BID)
+    Text.send, tk = langsam, asyncio.ensure_future(takt())
+    for sid in ("technobase", "housetime"):
+        r = await h.dc_play(sid, BID, quelle="sender", text_ch=50)
+        check(r.get("ok") and "sobald jemand kommt" in r["meldung"] and player()["rad_pause"]["track"]["radio"] == sid, f"leerer Kanal: wartet statt Fehler ({r})")
+    await rein(b, cl, g.voice_channels[0], sven)
+    check(await bis(lambda: laeuft("housetime")), "sobald jemand kommt, läuft der gewählte Sender")
+
+    # --- Sprachverbindung war tot, das Protokoll zum alten Verlassen ist langsam ---
+    an = False
+    await tk
+    verbinden, trennen, ev = Kanal.connect, VC.disconnect, h._DCA_EV["voice"]
+    VC.is_connected = lambda s: getattr(s, "an", True)
+    for dauer in (2.2, 3.0):
+        b, cl, g = neu()
+        echt = h._dc_make_client(b, discord, False)
+        echt._connection.user, g.ich.guild = types.SimpleNamespace(id=1), g
+
+        async def protokoll(*a):
+            await asyncio.sleep(dauer)
+
+        async def verbinde(self, **kw):
+            await asyncio.sleep(0.8)
+            return await verbinden(self, **kw)
+
+        async def trenne(self, force=False):
+            ch = self.channel
+            await trennen(self, force)
+            asyncio.ensure_future(echt.on_voice_state_update(g.ich, VZ(ch), VZ(None)))
+        await rein(b, cl, g.voice_channels[0], sven)
+        await h.dc_play("technobase", BID, quelle="sender", member=sven, text_ch=50)
+        await h.dc_control(BID, "pause")
+        g.voice_client.an = False
+        h._DCA_EV["voice"], Kanal.connect, VC.disconnect = protokoll, verbinde, trenne
+        r = await h.dc_play("housetime", BID, quelle="sender", member=sven, text_ch=50)
+        await asyncio.sleep(1.5)
+        check(r.get("ok") and laeuft("housetime"), f"tote Verbindung: neuer Sender läuft und bleibt (Protokoll {dauer} s) {r}")
+        h._DCA_EV["voice"], Kanal.connect, VC.disconnect = ev, verbinden, trennen
+    p = player()
+    await echt.on_voice_state_update(g.ich, VZ(g.voice_channels[0]), VZ(None))
+    check(not p.get("cur"), "wirklich rausgeworfen: Musik ist weiterhin beendet")
+
+    # --- Fehler ohne bekannten Grund ---
+    kern, n = h._rad_prev_kern, []
+
+    async def kaputt(*a, **k):
+        n.append(1)
+        return {"fehler": "„X“ ließ sich nicht abspielen."} if len(n) < 2 or len(n) > 2 else {"ok": True, "titel": "X"}
+    h._rad_prev_kern = kaputt
+    r = await h.dc_play("swr3", BID, quelle="sender", member=sven)
+    check(r.get("ok") and len(n) == 2, "Start ohne Grund gescheitert: zweiter Versuch von selbst")
+    r = await h.dc_play("swr3", BID, quelle="sender", member=sven)
+    check("Grund: Die Sprachverbindung" in str(r.get("fehler")) and not h._rad_startet[BID], f"Fehler nennt den Grund: {r}")
+    h._rad_prev_kern, Text.send = kern, senden
+
     # --- Bot-Start ---
     b, cl, g = neu(sender="swr3", kanal="11", an_start=True)
     party = g.voice_channels[0]
