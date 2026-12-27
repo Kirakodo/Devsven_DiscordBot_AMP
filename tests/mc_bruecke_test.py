@@ -104,6 +104,40 @@ def echter_start() -> None:
     web.shutdown()
 
 
+async def leerlauf():
+    """Strato schließt eine Verbindung nach 3 s Leerlauf. Kommt die nächste Abfrage genau dann, reißt sie ohne Antwort ab (RemoteProtocolError)."""
+    verbindungen = []
+
+    async def strato(r, w):
+        verbindungen.append(1)
+        zuletzt = None
+        try:
+            while True:
+                await r.readuntil(b"\r\n\r\n")
+                if zuletzt and time.monotonic() - zuletzt > 2.1:
+                    break
+                w.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                await w.drain()
+                zuletzt = time.monotonic()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        w.close()
+
+    srv = await asyncio.start_server(strato, "127.0.0.1", 0)
+    url = f"http://127.0.0.1:{srv.sockets[0].getsockname()[1]}/"
+    async with m.neuer_client() as c:
+        await c.get(url)
+        await c.get(url)
+        check(len(verbindungen) == 1, "kurz hintereinander: gleiche Verbindung")
+        await asyncio.sleep(2.4)
+        try:
+            ok = (await c.get(url)).status_code == 200
+        except httpx.RemoteProtocolError:
+            ok = False
+        check(ok and len(verbindungen) == 2, "nach Leerlauf: neue Verbindung statt Abriss")
+    srv.close()
+
+
 async def main():
     b = m.Bruecke(lambda: "https://seite.test/", lambda: "9.9", httpx.AsyncClient(transport=httpx.MockTransport(seite)))
     app = m.app_bauen(b)
@@ -217,6 +251,7 @@ async def main():
     r, _ = await frage("style", {"server": "a"})
     check(r.json().get("einzeln") == "minecraft_style_netz.php", "Webseite ohne Bündel: einzeln weiterreichen")
     lauf.cancel()
+    await leerlauf()
     await asyncio.to_thread(echter_start)
     print("\n" + ("ALLES OK" if not fehler else f"{len(fehler)} FEHLER"))
     return 1 if fehler else 0
