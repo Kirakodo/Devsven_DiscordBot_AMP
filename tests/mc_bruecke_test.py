@@ -16,7 +16,7 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "server"))
 import mc_bruecke as m  # noqa: E402
 
-m.WARTEN, m.WARTEN_PROTOKOLL = 0.4, 0.1
+m.WARTEN, m.WARTEN_PROTOKOLL, m.NOCHMAL_NACH = 0.4, 0.1, 0.2
 KEY = "k" * 48
 konsole = []
 m.melde = konsole.append
@@ -33,6 +33,11 @@ def check(ok, msg):
 def seite(req: httpx.Request) -> httpx.Response:
     name = req.url.path.rsplit("/", 1)[-1]
     rufe.append((name, req.content, dict(req.headers)))
+    if lage.get("holpern"):   # so viele Aufrufe scheitern, danach geht es wieder
+        lage["holpern"] -= 1
+        if isinstance(lage["wie"], int):
+            return httpx.Response(lage["wie"], text="Einen Moment bitte")
+        raise lage["wie"]("weg", request=req)
     if lage["art"] == "weg":
         return httpx.Response(500, text="Einen Moment bitte")
     if name != "minecraft_buendel.php":
@@ -167,6 +172,30 @@ async def main():
     r = await c.post("/minecraft_netz.php", json={}, headers={"X-Netz-Key": "kurz"})
     check(r.status_code == 403, "zu kurzer Schlüssel geht nicht raus")
     check((await c.post("/../../etc/passwd", json={})).status_code == 404, "fremde Adresse → 404")
+
+    # Kurzer Aussetzer: zweiter Versuch, die Plugins merken nichts
+    for wie in (503, httpx.RemoteProtocolError, httpx.ConnectError):
+        rufe.clear()
+        konsole.clear()
+        lage.update(holpern=1, wie=wie)
+        r, z = await frage("schutz", {"server": "a"})
+        check(r.status_code == 200 and len(rufe) == 2 and not konsole and not b.pause and z < 2, f"Aussetzer ({wie}): zweiter Versuch klappt, keine Störung")
+    rufe.clear()
+    lage.update(holpern=1, wie=httpx.RemoteProtocolError)
+    r, _ = await frage("tickets", {"aktion": "ticket_neu", "server": "a"})
+    check(r.status_code == 503 and len(rufe) == 1, "Abriss bei einem neuen Ticket: nicht doppelt schicken")
+    b._gut()
+    rufe.clear()
+    lage.update(holpern=2, wie=503)
+    r, _ = await frage("", {"server": "a"})
+    check(r.status_code == 503 and len(rufe) == 2 and b.pause == 10, "auch der zweite Versuch scheitert: Störung mit Pause")
+    b.pause_bis = 0.0
+    rufe.clear()
+    lage.update(holpern=1, wie=503)
+    r, _ = await frage("", {"server": "a"})
+    check(r.status_code == 503 and len(rufe) == 1 and b.pause == 20, "während der Störung nur ein Versuch")
+    b._gut()
+    konsole.clear()
 
     # Störung: sofortige Antwort ohne neuen Aufruf, danach wieder normal
     lage["art"] = "weg"
