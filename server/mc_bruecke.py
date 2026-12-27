@@ -32,6 +32,7 @@ MAX_JOBS = 100
 PAUSE_MAX = 60.0
 NOCHMAL_NACH = 1.5      # kurzer Aussetzer: so lange warten, dann ein zweiter Versuch
 NOCHMAL_BIS = 2.0       # nur wenn der erste Versuch schnell gescheitert ist, sonst geben die Plugins vorher auf
+LEERLAUF = 2.0          # Strato schließt ungenutzte Verbindungen nach 3 s (gemessen 27.12.2026), httpx nutzt sie sonst bis 5 s weiter: die Abfrage geht dann ins Leere
 WEG_NACH = 300          # so lange ohne Abfrage gilt ein Server als weg
 BERICHT = 300.0         # Zusammenfassung in der Konsole
 MELDER_TAKT = 10.0
@@ -44,6 +45,11 @@ def melde(text: str) -> None:
 
 def _zahl(n: int, eins: str, viele: str) -> str:
     return f"{n} {eins if n == 1 else viele}"
+
+
+def neuer_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(timeout=httpx.Timeout(40.0, connect=6.0), follow_redirects=False,
+                             limits=httpx.Limits(max_connections=4, max_keepalive_connections=2, keepalive_expiry=LEERLAUF))
 
 
 class Job:
@@ -149,8 +155,7 @@ class Bruecke:
     # ---------- Sammeln ----------
     async def lauf(self) -> None:
         self.wach = {"normal": asyncio.Event(), "eilig": asyncio.Event()}
-        self.client = self.client or httpx.AsyncClient(timeout=httpx.Timeout(40.0, connect=6.0), follow_redirects=False,
-                                                       limits=httpx.Limits(max_connections=4, max_keepalive_connections=2))
+        self.client = self.client or neuer_client()
         await asyncio.gather(self._spur("normal", self.normal), self._spur("eilig", self.eilig))
 
     async def _spur(self, name: str, reihe: deque) -> None:
