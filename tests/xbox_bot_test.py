@@ -375,6 +375,38 @@ def main():
     check(bis(lambda: b2.stand()["zustand"] == "angemeldet") and b2.e["port"] == 19133 and b2.stand()["banner"] == soll["sha256"], "Botserver-Neustart: läuft von selbst mit denselben Einstellungen")
     b2.toeten()
 
+    # ---------- Trennungen von Xbox: kurze sind still, echte Ausfälle nicht ----------
+    b3 = xb.XboxBot(tmp / "trennung", http)
+    texte = lambda: [x["text"] for x in b3.log]  # noqa: E731
+
+    def z(*zeilen):
+        for t in zeilen:
+            b3.zeile(f"[12:00:00 INFO] [Primary Session] {t}")
+    weg, da, bild_ok, takt = "Connection to websocket lost, re-creating session...", "WebSocket session reconnected", "Successfully set showcase image", "Updated session!"
+    tot = "Session is dead and hit exception trying to re-create it"
+    z("Creation of Xbox LIVE session was successful!", bild_ok, takt)
+    vorher = texte()
+    check(vorher.count("Banner auf der Profilseite gesetzt") == 1, "Banner beim Start gemeldet")
+    for _ in range(5):
+        z(weg, bild_ok, da, takt)
+        b3._trennungen = xb.deque((t - 7000 for t in b3._trennungen), maxlen=xb.TRENN_OFT)
+    b3.zeile("[12:00:00 ERROR] [Primary Session] RTA Websocket [abc] error: Connection reset")
+    check(texte() == vorher, f"Trennung alle zwei Stunden: keine Meldung {texte()[len(vorher):]}")
+    b3._trennungen.clear()
+    z(weg, da, takt, weg, da, takt)
+    check(texte() == vorher, "Zwei Trennungen kurz hintereinander: noch still")
+    z(weg, da, takt)
+    check("bricht oft ab (3-mal in 30 Minuten)" in texte()[-1] and len(texte()) == len(vorher) + 1, "Drei in 30 Minuten: eine Meldung")
+    for _ in range(4):
+        z(weg, tot, takt)
+    check("Neuaufbau ging nicht" in texte()[-1] and len(texte()) == len(vorher) + 2, "Neuaufbau scheitert: einmal gemeldet")
+    z(weg, da, takt)
+    check(texte()[-1] == "Verbindung zu Xbox Live steht wieder", "Danach wieder da")
+    z(weg, tot, takt)
+    n = len(texte())
+    z(takt, takt)
+    check(len(texte()) == n + 1 and texte()[-1] == "Verbindung zu Xbox Live steht wieder", "Auch ohne eigene Zeile: beim nächsten guten Takt wieder da")
+
 
 try:
     main()

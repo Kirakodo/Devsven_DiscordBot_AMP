@@ -56,6 +56,7 @@ ANFRAGEN_TAKT = 60                   # so oft wird nach offenen Freundschaftsanf
 ANFRAGEN = "https://peoplehub.xboxlive.com/users/me/people/friendrequests(received)"
 XSTS = "https://xsts.auth.xboxlive.com/xsts/authorize"
 ERNEUERN_TAKT = 3600                 # so oft darf der Bot höchstens neu starten, um die ganze Xbox-Anmeldung zu erneuern
+TRENN_OFT, TRENN_ZEIT = 3, 1800      # so viele Trennungen von Xbox in so vielen Sekunden sind nicht mehr normal
 FREUND = "https://social.xboxlive.com/users/me/people/friends/v2/xuid({})"
 # Warum Microsoft eine Anmeldung ablehnt: steht in den Zeilen nach „Failed to get/refresh auth token“
 ANMELDE_GRUND = [
@@ -91,9 +92,8 @@ TEXTE = [
     (r"Successfully set showcase image", "ok", "Banner auf der Profilseite gesetzt"),
     (r"Unable to set showcase image, you are likely being rate limited", "warn", "Banner nicht gesetzt: Xbox lässt gerade keine weiteren Bilder zu"),
     (r"Failed to upload and set featured gallery image:? ?(.*)", "warn", "Banner nicht gesetzt: {0}"),
-    (r"Connection to websocket lost", "warn", "Verbindung zu Xbox Live verloren, wird neu aufgebaut"),
 ]
-STILLE = re.compile(r"Updated session!|Failed to ping server|Failed to update session|Change it to 'Everyone'|Successfully authenticated|To sign in, use a web")
+STILLE = re.compile(r"Connection to websocket lost|^RTA Websocket .* error|Updated session!|Failed to ping server|Failed to update session|Change it to 'Everyone'|Successfully authenticated|To sign in, use a web")
 
 
 def melde(text: str) -> None:
@@ -234,6 +234,9 @@ class XboxBot:
         self._zuletzt = time.time()
         self._login_weg = False
         self._sitzung_weg, self._sitzung_nein, self._sitzung_grund = 0, 0, ""  # Fehler am Stück, davon 401, Status
+        self._trennungen: deque = deque(maxlen=TRENN_OFT)  # wann Xbox die Dauerverbindung zuletzt getrennt hat
+        self._trenn_weg = self._trenn_takt = False  # Neuaufbau gescheitert (gemeldet), davon in diesem Takt
+        self._banner_text = ""          # zuletzt gemeldetes Ergebnis: Das Programm setzt den Banner bei jedem Neuaufbau noch einmal
         self._xsts: dict = {}           # eigene frische Xbox-Anmeldung, nur im Speicher
         self._nein, self._nein_text = 0, ""  # abgelehnte Runden am Stück, gemeldeter Grund
         self._anfragen_t = time.time()  # erste eigene Abfrage nach einer Minute, dann war das Programm schon dran
@@ -488,6 +491,16 @@ class XboxBot:
                 melde(f"Angemeldet als {self.gamertag}.")
             elif "Failed to ping server" in t:
                 self._ping_weg, self.netz_grund = True, ""
+            elif "Connection to websocket lost" in t:
+                self._getrennt()
+            elif "Session is dead" in t:
+                self._trenn_takt = True
+                if not self._trenn_weg:
+                    self._trenn_weg = True
+                    self._notiz("fehler", "Verbindung zu Xbox Live verloren, der Neuaufbau ging nicht. Der Bot versucht es weiter")
+                return
+            elif "WebSocket session reconnected" in t:
+                self._verbunden()
             elif "Failed to update session" in t:
                 self._sitzung_weg, self._sitzung_grund = self._sitzung_weg + 1, ""
             elif "Updated session!" in t or "Creation of Xbox LIVE session was successful" in t:
@@ -498,6 +511,10 @@ class XboxBot:
                 if self._sitzung_weg >= 2:
                     self._notiz("ok", "Netzwerk wird Freunden wieder angezeigt")
                 self._sitzung_weg = self._sitzung_nein = 0
+                if self._trenn_takt:
+                    self._trenn_takt = False
+                else:
+                    self._verbunden()
                 if self.zustand != "angemeldet":
                     self.zustand, self.fehler, self.seit = "angemeldet", "", time.time()
             if re.search(r"Added .+ as a friend$", t):
@@ -513,6 +530,10 @@ class XboxBot:
                     text = text.format(*x.groups())
                     if text == "Netzwerk wird Freunden angezeigt" and self.netz is False:
                         art, text = "warn", "Freunde sehen den Bot, beitreten geht erst, wenn das Netzwerk wieder läuft"
+                    if text.startswith("Banner "):
+                        if text == self._banner_text:
+                            return
+                        self._banner_text = text
                     self._notiz(art, text)
                     if "Freunde sehen das Netzwerk nicht" in text:
                         self.hinweis = text
@@ -521,6 +542,20 @@ class XboxBot:
                     return
             if stufe in ("WARN", "ERROR", "FATAL") and not STILLE.search(t):
                 self._notiz("warn" if stufe == "WARN" else "fehler", t)
+
+    def _getrennt(self) -> None:
+        """Xbox trennt die Dauerverbindung etwa alle zwei Stunden, nach Sekunden steht sie wieder: nur melden, wenn es oft passiert."""
+        if self._trenn_weg:  # Folge des gemeldeten Ausfalls
+            return
+        self._trennungen.append(time.time())
+        if len(self._trennungen) == TRENN_OFT and self._trennungen[-1] - self._trennungen[0] < TRENN_ZEIT:
+            self._trennungen.clear()
+            self._notiz("warn", f"Verbindung zu Xbox Live bricht oft ab ({TRENN_OFT}-mal in {TRENN_ZEIT // 60} Minuten), wird jedes Mal neu aufgebaut")
+
+    def _verbunden(self) -> None:
+        if self._trenn_weg:
+            self._trenn_weg = self._trenn_takt = False
+            self._notiz("ok", "Verbindung zu Xbox Live steht wieder")
 
     # ---------------- Freundschaftsanfragen ----------------
     def _sitzung_fehler(self, grund: str) -> None:
