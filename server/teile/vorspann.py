@@ -17,6 +17,7 @@ import builtins as _builtins
 import contextvars
 import datetime as _dt
 import difflib as _difflib
+import functools
 import hmac
 import html as _html
 import io
@@ -315,7 +316,11 @@ def _ki_confs() -> list[dict]:
 
 
 async def _ki_eigen(messages: list, max_tokens: int = 300, temperature: float = 0.8, timeout: float = 45.0) -> dict:
+    aus = False
     for conf in _ki_confs():
+        if conf.get("provider") != "ollama" and not kis_an(_KIS.get()):   # Schalter auf devsven.de, System › KI (nachspann.py)
+            aus = True
+            continue
         url = conf["url"].rstrip("/")
         if conf.get("provider") == "ollama" and not url.endswith("/v1"):
             url = _re.sub(r"/api$", "", url) + "/v1"
@@ -333,7 +338,7 @@ async def _ki_eigen(messages: list, max_tokens: int = 300, temperature: float = 
             print(f"[KI] {conf.get('provider')} ({conf['model']}): HTTP {r.status_code} {r.text[:200]}", flush=True)
         except Exception as exc:  # noqa: BLE001
             print(f"[KI] {conf.get('provider')} nicht erreichbar: {exc!r}", flush=True)
-    return {"text": "", "source": "", "error": "keine KI erreichbar"}
+    return {"text": "", "source": "", "error": KIS_AUS if aus else "keine KI erreichbar"}
 
 
 # ---------------- Schlüssel für Jarvis (AMP-Feld, sonst einmal erzeugt) ----------------
