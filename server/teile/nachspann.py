@@ -34,7 +34,8 @@ async def _dc_dsv(aktion: str, **kw) -> dict:
 
 # KI-Schlüssel über devsven.de prüfen und ersetzen (Sven 30.12.): „Alles prüfen“ unter System › Zugänge setzt eine Prüfzeit. Der
 # Botserver sieht sie beim Abgleich, holt neue Schlüssel (Aktion „ki“), testet alle eigenen KIs und meldet das Ergebnis, nie die
-# Schlüssel. Zugleich sagt er Jarvis Bescheid. Ersetzt wird nur bei Anbietern, die hier schon eingetragen sind; kein Bot startet neu.
+# Schlüssel, nur einen Kurzcode zum Vergleichen (fp). Zugleich sagt er Jarvis Bescheid. Jede App hat ihren eigenen Schlüssel: er liegt
+# in „ki_eigen“ und bleibt, auch wenn Jarvis seine KI-Liste neu schickt. Kein Bot startet neu.
 _ki_pr: dict = {"zeit": 0.0, "laeuft": False}
 
 
@@ -42,7 +43,8 @@ async def _ki_test(conf: dict) -> dict:
     url = conf["url"].rstrip("/")
     if conf.get("provider") == "ollama" and not url.endswith("/v1"):
         url = _re.sub(r"/api$", "", url) + "/v1"
-    aus = {"anbieter": str(conf.get("provider") or "?"), "modell": str(conf["model"]), "ok": False}
+    aus = {"anbieter": str(conf.get("provider") or "?"), "modell": str(conf["model"]), "ok": False,
+           "fp": hashlib.sha256(conf["key"].encode()).hexdigest()[:12] if conf.get("key") else ""}
     try:
         async with httpx.AsyncClient(timeout=25) as c:
             r = await c.post(url + "/chat/completions", headers=_ai_headers({**conf, "key": conf.get("key") or "x"}),
@@ -69,10 +71,8 @@ def _ki_uebernehmen(keys: dict) -> list[str]:
             continue
         k = str(x.get("key") or "").strip()
         if _re.fullmatch(r"[\w.\-]{20,400}", k):
-            for c in s.get("ki") or []:
-                if isinstance(c, dict) and c.get("provider") == p:
-                    c["key"] = k
-                    neu.append(p)
+            s["ki_eigen"] = {**(s.get("ki_eigen") or {}), p: k}
+            neu.append(p)
         habe[p] = float(x["t"])
     if neu:
         _secrets_save(s)
@@ -81,12 +81,12 @@ def _ki_uebernehmen(keys: dict) -> list[str]:
 
 
 async def ki_abgleich(zeit: float) -> None:
-    j = await _dsv_call(_dsv_sys(), "ki", timeout=30, wer="botserver", habe=_kv_get("ki_habe", {}) or {})
+    j = await _dsv_call(_dsv_sys(), "ki", timeout=30, wer="botserver", eigen=True, habe=_kv_get("ki_habe", {}) or {})
     neu = _ki_uebernehmen(j["keys"]) if isinstance(j.get("keys"), dict) else []
     if neu:
         event("Neuer KI-Schlüssel von devsven.de übernommen: " + ", ".join(neu))
     stand = list(await asyncio.gather(*(_ki_test(c) for c in _ki_confs())))
-    await _dsv_call(_dsv_sys(), "ki", timeout=30, wer="botserver", zeit=zeit, habe=_kv_get("ki_habe", {}) or {}, stand=stand)
+    await _dsv_call(_dsv_sys(), "ki", timeout=30, wer="botserver", eigen=True, zeit=zeit, habe=_kv_get("ki_habe", {}) or {}, stand=stand)
 
 
 def ki_anstoss(zeit) -> bool:
@@ -312,7 +312,7 @@ async def dcb_bots_aus():
 
 @app.post("/api/ki")
 async def dcb_ki(request: Request):
-    """Jarvis hat seine KI-Zugänge geändert: übernehmen, ohne die Bots neu zu starten."""
+    """Jarvis hat seine KI-Zugänge geändert: übernehmen, ohne die Bots neu zu starten. Eigene Schlüssel (ki_eigen) bleiben."""
     ki = [c for c in ((await request.json()).get("ki") or []) if isinstance(c, dict) and c.get("url") and c.get("model")]
     if not ki:
         return JSONResponse({"ok": False, "fehler": "Keine KI in der Liste."})

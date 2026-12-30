@@ -1,10 +1,12 @@
 """KI-Schlüssel prüfen und ersetzen über devsven.de (Sven 30.12.: „das dort alles geprüft werden kann“). Ohne Netz, alle Werte erfunden:
 - ki_pruefen im Abgleich → neuer Schlüssel übernommen, alle KIs getestet, Ergebnis ohne Schlüssel gemeldet, Jarvis angestoßen,
 - dieselbe Prüfzeit nur einmal, derselbe Schlüssel nur einmal, nach einem Fehler noch einmal, alte Seite ohne Feld = nichts,
+- eigener Schlüssel je App: bleibt, auch wenn Jarvis seine Liste schickt,
 - /api/ki: nur mit Schlüssel, leere Liste ändert nichts, kein Neustart der Bots.
 Aufruf: python tests/ki_pruefen_test.py
 """
 import asyncio
+import hashlib
 import json
 import os
 import shutil
@@ -104,13 +106,15 @@ async def main():
     seite.update(sync={"ok": True, "ki_pruefen": 200.0}, keys={"gemini": {"key": NEU, "t": 150.0}, "mistral": {"key": NEU, "t": 151.0}})
     await b._dc_dsv("sync")
     await warten()
-    k = b._secrets_load()["ki"]
+    k = b._ki_confs()
     check(k[0]["key"] == NEU and k[1]["key"].startswith("sk-") and len(k) == 2, "neuer Schlüssel nur beim passenden Anbieter")
+    fp = {x["anbieter"]: x["fp"] for x in rufe[-1]["stand"]}
+    check(fp["gemini"] == hashlib.sha256(NEU.encode()).hexdigest()[:12] and rufe[-1]["eigen"] is True, "Kurzcode zum Vergleichen dabei")
     check(rufe[-1]["habe"] == {"gemini": 150.0, "mistral": 151.0}, "Quittung auch für nicht eingetragene Anbieter")
     check({x["anbieter"]: x["ok"] for x in rufe[-1]["stand"]} == {"gemini": True, "openai": False}, "Gemini geht wieder")
 
     s = b._secrets_load()
-    s["ki"][0]["key"] = ALT
+    s["ki_eigen"]["gemini"] = ALT
     b._secrets_save(s)
     seite.update(sync={"ok": True, "ki_pruefen": 300.0}, kaputt=True)
     await b._dc_dsv("sync")
@@ -120,7 +124,7 @@ async def main():
     await b._dc_dsv("sync")
     await warten()
     check(len(rufe) == n + 2, "nach einem Fehler beim nächsten Abgleich noch einmal")
-    check(b._secrets_load()["ki"][0]["key"] == ALT, "schon übernommener Schlüssel überschreibt keine spätere Änderung")
+    check(b._ki_confs()[0]["key"] == ALT, "schon übernommener Schlüssel überschreibt keine spätere Änderung")
 
     os.environ.update(DCB_KI_KEY=ALT, DCB_KI_URL="https://ki.example/v1", DCB_KI_ANBIETER="gemini", DCB_KI_MODELL="gemini-x")
     r = await b._ki_test(b._ki_confs()[0])
@@ -137,6 +141,12 @@ async def main():
     check(not r.json()["ok"] and len(b._secrets_load()["ki"]) == 2, "leere Liste ändert nichts")
     r = await c.post("/api/ki", json={"ki": liste}, headers=kopf)
     check(r.json()["ok"] and b._secrets_load()["ki"] == liste and not neustart, "Liste von Jarvis übernommen, Bots laufen weiter")
+    liste[0]["key"] = "AIza" + "j" * 35
+    s = b._secrets_load()
+    s["ki_eigen"]["gemini"] = NEU
+    b._secrets_save(s)
+    await c.post("/api/ki", json={"ki": liste}, headers=kopf)
+    check(b._ki_confs()[0]["key"] == NEU, "eigener Schlüssel bleibt, auch wenn Jarvis seinen schickt")
     await c.aclose()
 
 

@@ -300,8 +300,11 @@ async def ai_chat(messages: list, max_tokens: int = 300, temperature: float = 0.
 
 
 def _ki_confs() -> list[dict]:
-    out = []
-    for c in _secrets_load().get("ki") or []:
+    s, out = _secrets_load(), []
+    eigen = s.get("ki_eigen") or {}   # eigene Schlüssel des Botservers (devsven.de › System › Zugänge) gehen vor denen von Jarvis
+    for c in s.get("ki") or []:
+        if isinstance(c, dict) and eigen.get(c.get("provider")):
+            c = {**c, "key": eigen[c["provider"]]}
         if isinstance(c, dict) and c.get("url") and c.get("model") and (c.get("key") or c.get("provider") in ("ollama", "custom")):
             out.append(c)
     k = _env("DCB_KI_KEY", "")
