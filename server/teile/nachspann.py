@@ -26,7 +26,96 @@ async def _dc_dsv(aktion: str, **kw) -> dict:
             kw.setdefault("direkt", d)
         if _mcb_stand():
             kw.setdefault("mc_bruecke", _mcb_stand())
-    return await _dc_dsv_jarvis(aktion, **kw)
+    j = await _dc_dsv_jarvis(aktion, **kw)
+    if aktion == "sync" and isinstance(j, dict):
+        ki_anstoss(j.get("ki_pruefen"))
+    return j
+
+
+# KI-Schlüssel über devsven.de prüfen und ersetzen (Sven 30.12.): „Alles prüfen“ unter System › Zugänge setzt eine Prüfzeit. Der
+# Botserver sieht sie beim Abgleich, holt neue Schlüssel (Aktion „ki“), testet alle eigenen KIs und meldet das Ergebnis, nie die
+# Schlüssel. Zugleich sagt er Jarvis Bescheid. Ersetzt wird nur bei Anbietern, die hier schon eingetragen sind; kein Bot startet neu.
+_ki_pr: dict = {"zeit": 0.0, "laeuft": False}
+
+
+async def _ki_test(conf: dict) -> dict:
+    url = conf["url"].rstrip("/")
+    if conf.get("provider") == "ollama" and not url.endswith("/v1"):
+        url = _re.sub(r"/api$", "", url) + "/v1"
+    aus = {"anbieter": str(conf.get("provider") or "?"), "modell": str(conf["model"]), "ok": False}
+    try:
+        async with httpx.AsyncClient(timeout=25) as c:
+            r = await c.post(url + "/chat/completions", headers=_ai_headers({**conf, "key": conf.get("key") or "x"}),
+                             json={"model": conf["model"], "messages": [{"role": "user", "content": "Antworte nur mit: ok"}], "max_tokens": 30})
+    except Exception as exc:  # noqa: BLE001
+        return {**aus, "text": f"nicht erreichbar ({type(exc).__name__})"}
+    if r.status_code == 200:
+        return {**aus, "ok": True, "text": "ok"}
+    if r.status_code == 401 or _re.search(r"API[ _]?key", r.text, _re.I):
+        t = "Schlüssel ungültig oder gelöscht"
+    elif r.status_code == 429:
+        t = "Kontingent erschöpft (HTTP 429)"
+    else:
+        t = f"HTTP {r.status_code}"
+    if conf.get("key") and conf["key"] == _env("DCB_KI_KEY", ""):
+        t += ". Er steht im AMP-Feld für den KI-Schlüssel: dort leeren, dann gelten die KIs von Jarvis"
+    return {**aus, "text": t}
+
+
+def _ki_uebernehmen(keys: dict) -> list[str]:
+    habe, neu, s = dict(_kv_get("ki_habe", {}) or {}), [], _secrets_load()
+    for p, x in keys.items():
+        if not isinstance(x, dict) or float(x.get("t") or 0) <= float(habe.get(p) or 0):
+            continue
+        k = str(x.get("key") or "").strip()
+        if _re.fullmatch(r"[\w.\-]{20,400}", k):
+            for c in s.get("ki") or []:
+                if isinstance(c, dict) and c.get("provider") == p:
+                    c["key"] = k
+                    neu.append(p)
+        habe[p] = float(x["t"])
+    if neu:
+        _secrets_save(s)
+    _kv_set("ki_habe", habe)
+    return neu
+
+
+async def ki_abgleich(zeit: float) -> None:
+    j = await _dsv_call(_dsv_sys(), "ki", timeout=30, wer="botserver", habe=_kv_get("ki_habe", {}) or {})
+    neu = _ki_uebernehmen(j["keys"]) if isinstance(j.get("keys"), dict) else []
+    if neu:
+        event("Neuer KI-Schlüssel von devsven.de übernommen: " + ", ".join(neu))
+    stand = list(await asyncio.gather(*(_ki_test(c) for c in _ki_confs())))
+    await _dsv_call(_dsv_sys(), "ki", timeout=30, wer="botserver", zeit=zeit, habe=_kv_get("ki_habe", {}) or {}, stand=stand)
+
+
+def ki_anstoss(zeit) -> bool:
+    try:
+        z = float(zeit or 0)
+    except (TypeError, ValueError):
+        return False
+    if z <= max(_ki_pr["zeit"], float(_kv_get("ki_zeit", 0) or 0)):
+        return False
+    _ki_pr["zeit"] = z
+    asyncio.create_task(_jv_call("ki_pruefen", zeit=z))
+    if _ki_pr["laeuft"]:   # läuft gerade für eine ältere Anfrage: danach gleich noch einmal
+        return True
+    _ki_pr["laeuft"] = True
+
+    async def lauf() -> None:
+        fertig = 0.0
+        try:
+            while fertig < _ki_pr["zeit"]:
+                fertig = _ki_pr["zeit"]
+                await ki_abgleich(fertig)
+                _kv_set("ki_zeit", fertig)
+        except Exception as exc:  # noqa: BLE001
+            _ki_pr["zeit"] = 0.0   # beim nächsten Abgleich noch einmal
+            print(f"[KI] Schlüssel mit devsven.de abgleichen: {exc}", flush=True)
+        finally:
+            _ki_pr["laeuft"] = False
+    asyncio.create_task(lauf())
+    return True
 
 
 # Direkt-Weg (Sven 20.12.: „Die Sachen sollen am besten direkt an den Server gesendet werden bei Klick“):
@@ -219,6 +308,20 @@ async def dcb_bots_aus():
     _dc_save_bots(bl)
     _kv_set("dcb_abgegeben", time.time())
     return JSONResponse({"ok": True})
+
+
+@app.post("/api/ki")
+async def dcb_ki(request: Request):
+    """Jarvis hat seine KI-Zugänge geändert: übernehmen, ohne die Bots neu zu starten."""
+    ki = [c for c in ((await request.json()).get("ki") or []) if isinstance(c, dict) and c.get("url") and c.get("model")]
+    if not ki:
+        return JSONResponse({"ok": False, "fehler": "Keine KI in der Liste."})
+    s = _secrets_load()
+    if s.get("ki") != ki:
+        s["ki"] = ki
+        _secrets_save(s)
+        event(f"KI-Zugänge von Jarvis übernommen ({len(ki)})")
+    return JSONResponse({"ok": True, "anzahl": len(ki)})
 
 
 @app.post("/api/jarvis")
