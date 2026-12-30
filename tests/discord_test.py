@@ -234,7 +234,7 @@ async def main():
     check(r.get("ok") and "permissions=" in r.get("einladen", "") and started, f"Bot angelegt + gestartet: {r.get('meldung')}")
     bid = r["bot"]["id"]
     g = (await c.get("/j/discord")).json()
-    check(len(g["bots"]) == 1 and TOKEN not in str(g) and g["bots"][0]["token_ende"].endswith(TOKEN[-4:]), "GET zeigt Bot ohne Token")
+    check(len(g["bots"]) == 1 and TOKEN not in str(g) and g["bots"][0]["token_ende"] == "…" + TOKEN[-3:], "GET zeigt Bot ohne Token")
     check(g["bots"][0]["jarvis"] is True and [x["id"] for x in g["bots"][0]["gruppen"]] == ["admin", "mitglied", "gast"], "Standard: Jarvis an, Gruppen Admin/Mitglied/Gast")
     r = (await c.post("/j/discord", json={"aktion": "anlegen", "token": "falsch"})).json()
     check(r.get("fehler"), "falscher Token -> Fehler")
