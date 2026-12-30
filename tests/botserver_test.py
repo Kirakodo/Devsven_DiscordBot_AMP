@@ -153,6 +153,7 @@ async def main():
             return httpx.Response(200, json={"choices": [{"message": {"content": "<think>x</think>eigene KI"}}]})
     real_client = b.httpx.AsyncClient
     b.httpx.AsyncClient = FakeKI
+    b.kis_uebernehmen({"fragen": {"an": True, "t": 1}, "jarvis_aus": {"an": True, "t": 1}})   # bezahlte KI ist am Anfang aus (ki_schalter_test.py)
     a = await b.ai_chat([{"role": "user", "content": "Hi"}], 100, 0.5)
     check(a["text"] == "eigene KI" and FakeKI.last[0] == "https://ki.example/v1/chat/completions" and "Bearer sk" in FakeKI.last[2]["Authorization"],
           "Jarvis aus: eigene KI (aus Jarvis übernommen)")

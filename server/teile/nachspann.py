@@ -118,6 +118,103 @@ def ki_anstoss(zeit) -> bool:
     return True
 
 
+# Bezahlte KI je Stelle an/aus (Sven 30.12.: „das ich Kontrolle habe wo ki mein Geld verbrennt“). Die Schalter stehen auf devsven.de unter
+# System › KI. Sie gelten für die eigenen Schlüssel des Botservers. Er fragt immer zuerst Jarvis, dort entscheiden dessen eigene Schalter.
+# Kein Eintrag = aus (Svens Wahl „Alles aus“). Lokale Modelle (Ollama) kosten nichts und laufen immer.
+KIS_AUS = "Bezahlte KI ist hier aus (devsven.de › System › KI)"
+KIS_STELLEN = (
+    ("fragen", "Fragen an den Bot", "Antworten auf Fragen im Discord, wenn Jarvis nicht antwortet", "Antworten"),
+    ("jarvis_aus", "Ersatz für Jarvis", "Antworten an dich, solange Jarvis aus ist", "Antworten"),
+    ("support", "Support-Antworten", "Antworten in Tickets, auf Support-Fragen und bei Regeln mit KI", "Antworten"),
+    ("tagesfrage", "Frage des Tages", "Neue Frage oder neuer Fakt, einmal am Tag", "Läuft von selbst"),
+)
+_KIS = contextvars.ContextVar("ki_stelle", default="fragen")
+_kis_sync: dict = {"t": 0.0, "fehler": ""}
+
+
+def _kis_kv() -> dict:
+    v = _kv_get("ki_schalter", {})
+    return v if isinstance(v, dict) else {}
+
+
+def kis_an(stelle: str) -> bool:
+    e = _kis_kv().get(stelle)
+    return isinstance(e, dict) and e.get("an") is True
+
+
+def kis_liste() -> list[dict]:
+    v = _kis_kv()
+    kis = ", ".join(dict.fromkeys(str(c.get("model") or "") for c in _ki_confs() if c.get("provider") != "ollama")) or "kein eigener Schlüssel"
+    return [{"id": i, "name": n, "text": t, "gruppe": g, "ki": kis[:80], "kostet": "", "an": kis_an(i),
+             "t": int((v.get(i) or {}).get("t") or 0)} for i, n, t, g in KIS_STELLEN]
+
+
+def kis_uebernehmen(neu) -> list[str]:
+    v, geaendert = dict(_kis_kv()), []
+    for i, name, *_ in KIS_STELLEN:
+        e = neu.get(i) if isinstance(neu, dict) else None
+        if not isinstance(e, dict) or not isinstance(e.get("an"), bool):
+            continue
+        t = int(e.get("t") or 0)
+        if t < int((v.get(i) or {}).get("t") or 0):
+            continue
+        if kis_an(i) != e["an"]:
+            geaendert.append(f"{name} {'an' if e['an'] else 'aus'}")
+        v[i] = {"an": e["an"], "t": t}
+    if v != _kis_kv():
+        _kv_set("ki_schalter", v)
+    if geaendert:
+        event("Bezahlte KI: " + ", ".join(geaendert))
+    return geaendert
+
+
+async def kis_abgleich() -> bool:
+    x = _dsv_sys()
+    if not x:
+        return False
+    url = _sys_http_url(x["url"]).rstrip("/")
+    if url.endswith(".php"):
+        url = url[:-len(DSV_PATH)] if url.endswith(DSV_PATH) else url.rsplit("/", 1)[0]
+    try:
+        j = await _dsv_call({**x, "url": url + "/_scripts/php/interface/ki_schalter.php"}, "abgleich", timeout=20, wer="botserver", liste=kis_liste())
+        kis_uebernehmen(j.get("schalter"))
+        _kis_sync.update(t=time.time(), fehler="")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _kis_sync["fehler"] = str(exc)[:160]
+        return False
+
+
+async def _kis_loop() -> None:
+    await asyncio.sleep(15)
+    while True:
+        await kis_abgleich()
+        await asyncio.sleep(120)
+
+
+def _kis_stelle(stelle: str, fn):
+    @functools.wraps(fn)
+    async def lauf(*a, **kw):
+        tok = _KIS.set(stelle)
+        try:
+            return await fn(*a, **kw)
+        finally:
+            _KIS.reset(tok)
+    return lauf
+
+
+_ha_assist_run = _kis_stelle("jarvis_aus", _ha_assist_run)
+_dcx_ki = _kis_stelle("support", _dcx_ki)
+_dca_tagesfrage_ohne = _kis_stelle("tagesfrage", _dca_tagesfrage)
+
+
+async def _dca_tagesfrage(b, cl, jetzt: bool = False) -> dict:  # noqa: F811
+    r = await _dca_tagesfrage_ohne(b, cl, jetzt)
+    if (r or {}).get("fehler") == "Die KI hat nichts geliefert." and not kis_an("tagesfrage"):
+        r["fehler"] = "Jarvis hat nicht geantwortet. " + KIS_AUS + "."
+    return r
+
+
 # Direkt-Weg (Sven 20.12.: „Die Sachen sollen am besten direkt an den Server gesendet werden bei Klick“):
 # devsven.de speichert einen Befehl und stößt den Botserver sofort an (POST /dsv/jetzt mit X-Kick-Key). Der holt
 # sich den Befehl dann gleich selbst beim Abgleich, statt bis zu 10 s zu warten. Der Anstoß trägt keine Daten: wer den
@@ -755,6 +852,7 @@ async def _dcb_startup() -> None:
     _mcb_start()
     _xb_start()
     asyncio.create_task(_melder_loop())
+    asyncio.create_task(_kis_loop())
     if _sys.stdin and not _sys.stdin.isatty() and os.environ.get("DCB_KONSOLE", "1") == "1":
         threading.Thread(target=_konsole_lesen, args=(asyncio.get_running_loop(),), daemon=True).start()
 

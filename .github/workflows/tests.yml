@@ -43,6 +43,8 @@ jobs:
         run: python tests/direkt_test.py
       - name: "KI-Schlüssel prüfen und ersetzen (devsven.de › System › Zugänge)"
         run: python tests/ki_pruefen_test.py
+      - name: "Bezahlte KI je Stelle an/aus (devsven.de › System › KI)"
+        run: python tests/ki_schalter_test.py
       - name: Minecraft-Chat aus Discord ins Spiel
         run: python tests/mcchat_test.py
       - name: "Steuerung schnell: Befehle nebenher, nächster Titel vorab"

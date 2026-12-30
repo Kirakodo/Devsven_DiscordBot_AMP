@@ -25,6 +25,7 @@ Auf devsven.de ist nichts hochzuladen: der Botserver gleicht die Seite selbst ab
 | Musik, Automatik, Moderation, Tickets … | Botserver | Botserver |
 | devsven.de (Bots einstellen, Abspielen) | Botserver | Botserver |
 | Fragen an die Bots | Jarvis (voller Jarvis für Besitzer) | eigene KI des Botservers |
+| Bezahlte KI | eigene Schalter in Jarvis | eigene Schalter je Stelle auf devsven.de, System › KI (am Anfang alles aus) |
 | Pushes, Gelerntes ins Gehirn | sofort an Jarvis | gesammelt, kommt nach |
 
 ## Tickets
