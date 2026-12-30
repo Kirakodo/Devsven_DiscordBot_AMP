@@ -12,6 +12,7 @@ mkdir -p data/logs
 source app/server/progress.sh
 export DCB_DATA_DIR="$R/data"
 export PYTHONUNBUFFERED=1
+export DCB_START_PID=$$   # die Minecraft-Brücke läuft, solange dieser Prozess lebt (bleibt beim Selbst-Update gleich)
 
 if [[ ! -x .venv/bin/python ]]; then
   echo "FEHLER: Noch nicht installiert. Bitte in AMP zuerst 'Update' klicken."
@@ -51,11 +52,14 @@ aufraeumen() {
   pkill -KILL -f "main.ts --port 4416" 2>/dev/null || true
   pkill -KILL -f "$R/data/xboxbot/MCXboxBroadcastStandalone.jar" 2>/dev/null || true
 }
+# Nur beim echten Ende: Bei Neustart, Update und Absturz läuft die Minecraft-Brücke absichtlich weiter
+bruecke_aus() { pkill -KILL -f "mc_bruecke.py [0-9]+ $R/data " 2>/dev/null || true; }
 stop_all() {
   touch data/stop.req
   [[ -n "$PID" ]] && kill -TERM "$PID" 2>/dev/null && { sleep 5; kill -KILL "$PID" 2>/dev/null; } &
   [[ -n "$PID" ]] && wait "$PID" 2>/dev/null
   aufraeumen
+  bruecke_aus
   echo "Botserver ist beendet."
   exit 0
 }
@@ -75,6 +79,7 @@ while :; do
   # Gewollt gestoppt (Konsole „stop“/AMP Stop) oder von außen hart beendet (Kill = 137, TERM = 143): nicht neu starten
   if [[ -f data/stop.req || $RC == 137 || $RC == 143 ]]; then
     rm -f data/stop.req
+    bruecke_aus
     echo "Botserver ist beendet (Code $RC)."
     exit 0
   fi
@@ -83,12 +88,14 @@ while :; do
     exec bash "$R/app/server/start.sh"
   fi
   if [[ $RC == 0 ]]; then
+    bruecke_aus
     echo "Botserver ist beendet."
     exit 0
   fi
   (( SECONDS - T > 300 )) && FAILS=0
   FAILS=$((FAILS + 1))
   if (( FAILS > 5 )); then
+    bruecke_aus
     echo "FEHLER: Botserver stuerzt immer wieder ab (Code $RC). Letzte Zeilen oben. Stopp."
     exit 1
   fi

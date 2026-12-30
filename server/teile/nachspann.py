@@ -621,7 +621,9 @@ def _mcb_start() -> None:
         return
     try:
         import mc_bruecke  # noqa: PLC0415
-        _mcb["b"] = mc_bruecke.starten(_mcb_basis, bot_version, port=DCB_MC_PORT)
+        waechter = _env("DCB_START_PID", "")   # start.sh: gleiche Nummer auch nach einem Update, die Brücke läuft solange weiter
+        _mcb["b"] = (mc_bruecke.starten_eigen(_mcb_basis, bot_version, DCB_MC_PORT, DATA_DIR, int(waechter)) if waechter.isdigit()
+                     else mc_bruecke.starten(_mcb_basis, bot_version, port=DCB_MC_PORT))
     except Exception as exc:  # noqa: BLE001 - die Bots laufen auch ohne Brücke
         event(f"Minecraft-Brücke nicht gestartet: {exc}")
 
@@ -915,7 +917,7 @@ def main() -> None:
             await asyncio.sleep(0.2)
         _server_ref["basis"] = f"{proto}://{_adressen()[0]}:{DCB_PORT}"
         print(f"Discord-Bot-Server bereit: {', '.join(f'{proto}://{a}:{DCB_PORT}' for a in _adressen())}", flush=True)
-        for _ in range(20):   # die Brücke startet nebenher
+        for _ in range(50):   # die Brücke startet nebenher
             if DCB_MC_PORT <= 0 or not _mcb["b"] or _mcb["b"].laeuft or _mcb["b"].fehler:
                 break
             await asyncio.sleep(0.2)

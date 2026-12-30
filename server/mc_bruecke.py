@@ -5,17 +5,27 @@ Die Devsven-Plugins der Minecraft-Server fragen nicht mehr einzeln die Webseite,
 minecraft_buendel.php. Jede Abfrage bekommt genau ihre eigene Antwort, für die Plugins ändert sich nichts.
 Ein kurzer Aussetzer bekommt einen zweiten Versuch. Ist die Webseite länger weg, kommt sofort 503 zurück und die Pause bis zum nächsten Versuch wächst. Die Plugins arbeiten dann mit ihrem letzten Stand weiter.
 
-Läuft in einem eigenen Thread mit eigener Schleife, damit Musik und Bots ihn nicht aufhalten.
+Unter AMP läuft die Brücke als eigener Prozess (Fern): Sie bleibt an, wenn der Botserver neu startet oder ein Update bekommt
+(30.12.2026: jeder Neustart gab auf allen Servern „Connection refused“). Hat sich diese Datei geändert, startet erst die neue Brücke,
+dann endet die alte. Endet start.sh (AMP „Stop“, Kill), endet sie auch. Ohne start.sh läuft sie wie früher als Thread im Botserver.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
+import os
 import re
+import signal
+import socket
+import subprocess
+import sys
 import threading
 import time
+import urllib.request
 from collections import deque
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Request
@@ -376,3 +386,163 @@ def starten(basis, version, host: str = "127.0.0.1", port: int = 8791) -> Brueck
 
     threading.Thread(target=_lauf, daemon=True, name="mc-bruecke").start()
     return b
+
+
+# ---------- Eigener Prozess (30.12.2026) ----------
+DATEI = Path(__file__).resolve()
+ZIEL = "bruecke_ziel.json"      # schreibt der Botserver: Adresse der Webseite, Version
+PROZESS = "bruecke.json"        # schreibt die Brücke, sobald sie Anfragen annimmt: pid, port, code, waechter
+AUSLAUFEN = 12                  # so lange darf die alte Brücke angefangene Abfragen noch beantworten
+
+
+def code_stand() -> str:
+    return hashlib.sha256(DATEI.read_bytes()).hexdigest()[:16]
+
+
+def _json_lesen(p: Path) -> dict:
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _json_schreiben(p: Path, d: dict) -> None:
+    neu = p.with_name(f"{p.name}.{os.getpid()}")
+    neu.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    neu.replace(p)
+
+
+def _ist_bruecke(pid) -> bool:
+    """Läuft unter dieser Nummer wirklich eine Brücke? (Nummern werden wiederverwendet)"""
+    try:
+        return isinstance(pid, int) and pid > 1 and DATEI.name.encode() in Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+
+
+def _lebt(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+class Fern:
+    """Die Brücke als eigener Prozess, vom Botserver aus gesehen: starten, wenn keine passende läuft, und den Stand abfragen."""
+
+    def __init__(self, basis, version, port: int, ordner: Path, waechter: int):
+        self.basis, self.version, self.port, self.ordner, self.waechter = basis, version, port, ordner, waechter
+        self.code = code_stand()
+        self.laeuft, self.fehler = False, ""
+        self._stand = {"server": 0, "abfragen_min": 0.0, "aufrufe_min": 0.0, "fehler": ""}
+        self._ziel: dict = {}
+        self._netz = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def stand(self) -> dict:
+        return {**self._stand, "fehler": self.fehler or self._stand["fehler"]}
+
+    def _ziel_schreiben(self) -> None:
+        z = {"basis": self.basis(), "version": self.version()}
+        if z != self._ziel:
+            _json_schreiben(self.ordner / ZIEL, z)
+            self._ziel = z
+
+    def _abfragen(self) -> bool:
+        try:
+            with self._netz.open(f"http://127.0.0.1:{self.port}/health", timeout=5) as r:
+                d = json.load(r)
+        except (OSError, ValueError):
+            return False
+        if not isinstance(d, dict) or d.get("dienst") != "minecraft-bruecke":
+            return False
+        self._stand = {k: d.get(k, v) for k, v in self._stand.items()}
+        return True
+
+    def _starten(self, alt: int | None) -> None:
+        p = subprocess.Popen([sys.executable, "-I", "-W", "ignore", str(DATEI), str(self.port), str(self.ordner), str(self.waechter)],
+                             stdin=subprocess.DEVNULL, cwd=self.ordner, start_new_session=True)
+        ende = time.monotonic() + 30
+        while _json_lesen(self.ordner / PROZESS).get("pid") != p.pid:
+            if p.poll() is not None:
+                raise RuntimeError(f"nicht gestartet (Code {p.returncode}, Port {self.port} belegt?)")
+            if time.monotonic() > ende:
+                p.kill()
+                p.wait()
+                raise RuntimeError("nicht gestartet (keine Antwort)")
+            time.sleep(0.1)
+        threading.Thread(target=p.wait, daemon=True, name="mc-bruecke-ende").start()   # sonst bliebe sie nach ihrem Ende als Zombie stehen
+        if alt:   # erst jetzt: beide nehmen kurz gemeinsam an, es wird keine Abfrage abgewiesen
+            try:
+                os.kill(alt, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+    def pruefen(self) -> None:
+        self._ziel_schreiben()
+        d = _json_lesen(self.ordner / PROZESS)
+        pid = d.get("pid") if _ist_bruecke(d.get("pid")) else None
+        if not pid or (d.get("code"), d.get("port"), d.get("waechter")) != (self.code, self.port, self.waechter):
+            self._starten(pid)
+        ok = self._abfragen()
+        self.laeuft, self.fehler = ok, "" if ok else "antwortet nicht"
+
+    def lauf(self) -> None:
+        while True:
+            try:
+                self.pruefen()
+            except Exception as exc:  # noqa: BLE001 - die Bots laufen auch ohne Brücke
+                grund = str(exc) or type(exc).__name__
+                if grund != self.fehler:
+                    melde(f"Minecraft-Brücke: {grund}")
+                self.laeuft, self.fehler = False, grund
+            time.sleep(5 if self.laeuft else 10)
+
+
+def starten_eigen(basis, version, port: int, ordner, waechter: int) -> Fern:
+    f = Fern(basis, version, port, Path(ordner), waechter)
+    threading.Thread(target=f.lauf, daemon=True, name="mc-bruecke").start()
+    return f
+
+
+def haupt(port: int, ordner: Path, waechter: int) -> int:
+    import uvicorn  # noqa: PLC0415
+    gelesen: dict = {"t": None, "d": {}}
+
+    def ziel(feld: str, sonst: str) -> str:
+        try:
+            t = (ordner / ZIEL).stat().st_mtime_ns
+            if t != gelesen["t"]:
+                gelesen.update(t=t, d=_json_lesen(ordner / ZIEL))
+        except OSError:
+            pass
+        return str(gelesen["d"].get(feld) or sonst)
+
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)   # alte und neue Brücke dürfen kurz gleichzeitig annehmen
+    try:
+        s.bind(("127.0.0.1", port))
+    except OSError:
+        return 3
+    srv = uvicorn.Server(uvicorn.Config(app_bauen(Bruecke(lambda: ziel("basis", "https://devsven.de"), lambda: ziel("version", ""))),
+                                        http="h11", log_level="error", access_log=False, timeout_graceful_shutdown=AUSLAUFEN))
+
+    def _wache():
+        while not srv.started:
+            time.sleep(0.05)
+        _json_schreiben(ordner / PROZESS, {"pid": os.getpid(), "port": port, "code": code_stand(), "waechter": waechter})
+        while _lebt(waechter):
+            time.sleep(1)
+        os._exit(0)   # AMP hat den Botserver beendet: nichts übrig lassen, sonst bleibt AMP bei „Stopping“ hängen
+
+    threading.Thread(target=_wache, daemon=True, name="wache").start()
+    srv.run(sockets=[s])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(haupt(int(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])))

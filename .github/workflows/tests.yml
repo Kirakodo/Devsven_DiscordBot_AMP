@@ -66,6 +66,9 @@ jobs:
       - name: "Start wie auf dem AMP-Rechner (start.sh): Brücke läuft, alle Dateien gefunden"
         timeout-minutes: 3
         run: python tests/start_test.py
+      - name: "Brücke läuft bei Neustart, Absturz und Update des Botservers weiter, endet mit AMP-Stop"
+        timeout-minutes: 4
+        run: python tests/bruecke_neustart_test.py
       - name: Eigene Cronjobs (devsven.de › System › Cronjobs)
         run: python tests/cronjobs_test.py
       - name: "Xbox-Freund-Bot (devsven.de › System › Xbox-Bot)"
