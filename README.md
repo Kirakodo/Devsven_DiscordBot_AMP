@@ -43,6 +43,7 @@ die Abfragen einige Sekunden und schickt sie als einen Aufruf an devsven.de. Ist
 
 - Umstellen: devsven.de → Interface → Minecraft → Verbindung. Von außen ist der Port nicht erreichbar, in der Firewall ist nichts zu öffnen.
 - Prüfen: AMP-Konsole `status`. Dort erscheinen auch von selbst Einträge mit `[Brücke]`: neue und verschwundene Server, Ausfälle der Webseite, alle 5 Minuten eine Zusammenfassung.
+- Die Brücke ist ein eigener Prozess und läuft weiter, wenn der Botserver neu startet, abstürzt oder ein Update bekommt. Mit AMP `Stop` endet sie.
 - Anderer Port oder aus (`0`): Umgebungsvariable `DCB_MC_PORT`.
 
 ## Xbox-Freund-Bot
