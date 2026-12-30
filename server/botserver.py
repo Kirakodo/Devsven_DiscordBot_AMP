@@ -818,7 +818,7 @@ def _dc_view(b: dict) -> dict:
             "bleiben_kanal": b.get("bleiben_kanal") or "", "status_text": b.get("status_text") or "",
             "verifiziert_rolle": b.get("verifiziert_rolle") or "", "rollen_sync": bool(b.get("rollen_sync")),
             "lautstaerke": int(b.get("lautstaerke") or 60), "app_id": b.get("app_id") or "", "avatar": b.get("avatar") or "",
-            "nachrichten_intent": bool(b.get("nachrichten_intent")), "token_ende": "…" + str(b.get("token", ""))[-4:],
+            "nachrichten_intent": bool(b.get("nachrichten_intent")), "token_ende": "…" + str(b.get("token", ""))[-3:],
             "mitglieder_intent": bool(b.get("mitglieder_intent")) and not r.get("ohne_mitglieder"), "auto": _dca_cfg(b), "auto_hinweise": _dca_hinweise(b),
             "einladen": _dc_invite(b["app_id"]) if b.get("app_id") else "", "status": _dc_status(b["id"]), "fehler": r.get("fehler") or "",
             "server": guilds, "created": b.get("created") or 0,
@@ -9600,7 +9600,8 @@ async def _ki_test(conf: dict) -> dict:
     if conf.get("provider") == "ollama" and not url.endswith("/v1"):
         url = _re.sub(r"/api$", "", url) + "/v1"
     aus = {"anbieter": str(conf.get("provider") or "?"), "modell": str(conf["model"]), "ok": False,
-           "fp": hashlib.sha256(conf["key"].encode()).hexdigest()[:12] if conf.get("key") else ""}
+           "fp": hashlib.sha256(conf["key"].encode()).hexdigest()[:12] if conf.get("key") else "",
+           "ende": str(conf["key"])[-3:] if len(str(conf.get("key") or "")) > 8 else ""}   # letzte 3 Zeichen, für die Anzeige auf devsven.de
     try:
         async with httpx.AsyncClient(timeout=25) as c:
             r = await c.post(url + "/chat/completions", headers=_ai_headers({**conf, "key": conf.get("key") or "x"}),

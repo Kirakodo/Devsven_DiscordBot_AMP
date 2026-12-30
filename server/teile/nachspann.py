@@ -44,7 +44,8 @@ async def _ki_test(conf: dict) -> dict:
     if conf.get("provider") == "ollama" and not url.endswith("/v1"):
         url = _re.sub(r"/api$", "", url) + "/v1"
     aus = {"anbieter": str(conf.get("provider") or "?"), "modell": str(conf["model"]), "ok": False,
-           "fp": hashlib.sha256(conf["key"].encode()).hexdigest()[:12] if conf.get("key") else ""}
+           "fp": hashlib.sha256(conf["key"].encode()).hexdigest()[:12] if conf.get("key") else "",
+           "ende": str(conf["key"])[-3:] if len(str(conf.get("key") or "")) > 8 else ""}   # letzte 3 Zeichen, für die Anzeige auf devsven.de
     try:
         async with httpx.AsyncClient(timeout=25) as c:
             r = await c.post(url + "/chat/completions", headers=_ai_headers({**conf, "key": conf.get("key") or "x"}),
