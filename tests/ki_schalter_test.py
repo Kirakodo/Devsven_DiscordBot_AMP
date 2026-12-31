@@ -135,6 +135,41 @@ async def main():
     b.kis_uebernehmen({"tagesfrage": {"an": True, "t": 300}})
     r = await b._dca_tagesfrage(bot, type("C", (), {"guilds": []})(), True)
     check(len(rufe) == n + 1 and "Kanal" in r.get("fehler", ""), "Frage des Tages an: Text kommt")
+
+    # Haupt- und Ausfall-KIs je Stelle, neue Anbieter (Sven 31.12.)
+    neu = b._ki_uebernehmen({"openrouter": {"key": "sk-or-" + "b" * 30, "t": 5.0}, "ionos": {"key": "eyJ" + "c" * 900, "t": 5.0}, "apinex": {"key": "kurz", "t": 5.0}})
+    confs = {c["provider"]: c for c in b._ki_confs()}
+    check(sorted(neu) == ["ionos", "openrouter"] and confs["openrouter"]["model"] == "openrouter/free" and "ionos.com" in confs["ionos"]["url"] and "apinex" not in confs,
+          f"OpenRouter und IONOS gehen mit Schlüssel von devsven.de, auch ohne Jarvis: {neu}")
+    check([k["id"] for k in b.kis_kis()] == ["gemini", "openrouter", "ionos"] and b.kis_kis()[2]["name"] == "IONOS", f"Auswahl für devsven.de: {b.kis_kis()}")
+    check(all(x["wahl"] == [] for x in b.kis_liste()), "ohne Wahl bleibt alles wie bisher")
+    b.kis_uebernehmen({"fragen": {"an": True, "t": 400, "wahl": ["ionos", "openrouter", 7]}})
+    check(b.kis_wahl("fragen") == ["ionos", "openrouter"] and b.kis_an("fragen"), "Wahl von devsven.de übernommen")
+    stufe = {"n": 0}
+
+    class Aus(Antwort):
+        status_code, text = 500, "weg"
+
+    class Client2(Client):
+        async def post(self, url, **kw):
+            rufe.append(url)
+            return Aus() if "ionos" in url and stufe["n"] else Antwort()
+    b.httpx.AsyncClient = Client2
+    n = len(rufe)
+    r = await b.ai_chat(msgs)
+    check(r["provider"] == "ionos" and len(rufe) == n + 1, f"Haupt-KI antwortet: {r.get('provider')}")
+    stufe["n"] = 1
+    r = await b.ai_chat(msgs)
+    check(r["provider"] == "openrouter" and not any("ki.example" in u for u in rufe[n + 1:]), f"Haupt-KI fällt aus, Ausfall-KI antwortet, Gemini wird nicht gefragt: {r.get('provider')}")
+    b.kis_uebernehmen({"fragen": {"an": True, "t": 300, "wahl": []}})
+    check(b.kis_wahl("fragen") == ["ionos", "openrouter"], "ältere Wahl überschreibt nichts")
+    b.kis_uebernehmen({"fragen": {"an": False, "t": 500}})
+    check(b.kis_wahl("fragen") == ["ionos", "openrouter"] and not b.kis_an("fragen"), "Ausschalten behält die Auswahl")
+    b.kis_uebernehmen({"fragen": {"an": True, "t": 600, "wahl": ["gibtsnicht"]}})
+    check((await b.ai_chat(msgs))["provider"] == "gemini", "gewählte KI ohne Schlüssel: alte Reihenfolge gilt")
+    await b.kis_abgleich()
+    kw = dsv[-1][1]
+    check([k["id"] for k in kw["kis"]] == ["gemini", "openrouter", "ionos"] and kw["liste"][0]["wahl"] == ["gibtsnicht"] and "eyJ" not in json.dumps(kw), "Abgleich meldet KIs und Wahl, nie Schlüssel")
     b.httpx.AsyncClient = echt
 
 

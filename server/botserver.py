@@ -300,6 +300,15 @@ async def ai_chat(messages: list, max_tokens: int = 300, temperature: float = 0.
     return await _ki_eigen(messages, max_tokens, temperature, timeout)
 
 
+# Anbieter, die der Botserver auch ohne Jarvis kennt: Schlüssel von devsven.de › System › Zugänge reicht. Standard = günstigstes Modell
+KI_EIGEN_ANBIETER = {
+    "openrouter": ("OpenRouter", "https://openrouter.ai/api/v1", "openrouter/free"),
+    "apinex": ("APInex", "https://api.apinex.bond/v1", "free/gpt-6-luna"),
+    "ionos": ("IONOS", "https://openai.inference.de-txl.ionos.com/v1", "mistralai/Mistral-Small-24B-Instruct"),
+}
+KI_NAMEN = {"anthropic": "Claude", "gemini": "Gemini", "openai": "ChatGPT", "custom": "Eigene Adresse", **{p: x[0] for p, x in KI_EIGEN_ANBIETER.items()}}
+
+
 def _ki_confs() -> list[dict]:
     s, out = _secrets_load(), []
     eigen = s.get("ki_eigen") or {}   # eigene Schlüssel des Botservers (devsven.de › System › Zugänge) gehen vor denen von Jarvis
@@ -308,6 +317,9 @@ def _ki_confs() -> list[dict]:
             c = {**c, "key": eigen[c["provider"]]}
         if isinstance(c, dict) and c.get("url") and c.get("model") and (c.get("key") or c.get("provider") in ("ollama", "custom")):
             out.append(c)
+    for p, (_n, url, modell) in KI_EIGEN_ANBIETER.items():   # nur mit eigenem Schlüssel und wenn Jarvis den Anbieter nicht schon schickt
+        if eigen.get(p) and not any(c.get("provider") == p for c in out):
+            out.append({"provider": p, "url": url, "key": eigen[p], "model": modell})
     k = _env("DCB_KI_KEY", "")
     if k and _env("DCB_KI_URL", ""):
         out.insert(0, {"provider": _env("DCB_KI_ANBIETER", "custom"), "url": _env("DCB_KI_URL", "").rstrip("/"), "key": k,
@@ -317,7 +329,7 @@ def _ki_confs() -> list[dict]:
 
 async def _ki_eigen(messages: list, max_tokens: int = 300, temperature: float = 0.8, timeout: float = 45.0) -> dict:
     aus = False
-    for conf in _ki_confs():
+    for conf in kis_reihe(_ki_confs(), _KIS.get()):   # Svens Haupt- und Ausfall-KIs zuerst (nachspann.py)
         if conf.get("provider") != "ollama" and not kis_an(_KIS.get()):   # Schalter auf devsven.de, System › KI (nachspann.py)
             aus = True
             continue
@@ -9627,7 +9639,7 @@ def _ki_uebernehmen(keys: dict) -> list[str]:
         if not isinstance(x, dict) or float(x.get("t") or 0) <= float(habe.get(p) or 0):
             continue
         k = str(x.get("key") or "").strip()
-        if _re.fullmatch(r"[\w.\-]{20,400}", k):
+        if _re.fullmatch(r"[\w.\-]{20,4000}", k):   # IONOS-Tokens sind lang
             s["ki_eigen"] = {**(s.get("ki_eigen") or {}), p: k}
             neu.append(p)
         habe[p] = float(x["t"])
@@ -9699,11 +9711,33 @@ def kis_an(stelle: str) -> bool:
     return isinstance(e, dict) and e.get("an") is True
 
 
+KIS_WAHL_MAX = 4   # eine Haupt-KI und bis zu 3 Ausfall-KIs
+
+
+def kis_kis() -> list[dict]:
+    """Eigene bezahlte KIs des Botservers, für die Auswahl auf devsven.de."""
+    ps = dict.fromkeys(str(c.get("provider") or "") for c in _ki_confs() if c.get("provider") not in ("ollama", "", None))
+    return [{"id": p, "name": KI_NAMEN.get(p, p)} for p in ps if _re.fullmatch(r"[a-z0-9_-]{2,40}", p)]
+
+
+def kis_wahl(stelle: str) -> list[str]:
+    """Svens Reihenfolge für diese Stelle: Haupt-KI, dann die Ausfall-KIs. Leer = alle eigenen KIs der Reihe nach wie bisher."""
+    w = (_kis_kv().get(stelle) or {}).get("wahl")
+    return [str(p) for p in dict.fromkeys(w) if isinstance(p, str)][:KIS_WAHL_MAX] if isinstance(w, list) else []
+
+
+def kis_reihe(confs: list[dict], stelle: str) -> list[dict]:
+    """Mit Wahl: nur die gewählten KIs in Svens Reihenfolge, danach lokale Modelle. Fehlt allen gewählten der Schlüssel, gilt die alte Reihenfolge."""
+    w = kis_wahl(stelle)
+    vorn = [c for p in w for c in confs if c.get("provider") == p]
+    return vorn + [c for c in confs if c.get("provider") == "ollama"] if vorn else confs
+
+
 def kis_liste() -> list[dict]:
     v = _kis_kv()
     kis = ", ".join(dict.fromkeys(str(c.get("model") or "") for c in _ki_confs() if c.get("provider") != "ollama")) or "kein eigener Schlüssel"
     return [{"id": i, "name": n, "text": t, "gruppe": g, "ki": kis[:80], "kostet": "", "an": kis_an(i),
-             "t": int((v.get(i) or {}).get("t") or 0)} for i, n, t, g in KIS_STELLEN]
+             "t": int((v.get(i) or {}).get("t") or 0), "wahl": kis_wahl(i)} for i, n, t, g in KIS_STELLEN]
 
 
 def kis_uebernehmen(neu) -> list[str]:
@@ -9717,11 +9751,14 @@ def kis_uebernehmen(neu) -> list[str]:
             continue
         if kis_an(i) != e["an"]:
             geaendert.append(f"{name} {'an' if e['an'] else 'aus'}")
-        v[i] = {"an": e["an"], "t": t}
+        w = [p for p in e["wahl"] if isinstance(p, str)][:KIS_WAHL_MAX] if isinstance(e.get("wahl"), list) else kis_wahl(i)
+        if w != kis_wahl(i):
+            geaendert.append(f"{name} mit " + (", ".join(KI_NAMEN.get(p, p) for p in w) if w else "allen KIs der Reihe nach"))
+        v[i] = {"an": e["an"], "t": t, "wahl": w}
     if v != _kis_kv():
         _kv_set("ki_schalter", v)
     if geaendert:
-        event("Bezahlte KI: " + ", ".join(geaendert))
+        event("KI: " + ", ".join(geaendert))
     return geaendert
 
 
@@ -9733,7 +9770,7 @@ async def kis_abgleich() -> bool:
     if url.endswith(".php"):
         url = url[:-len(DSV_PATH)] if url.endswith(DSV_PATH) else url.rsplit("/", 1)[0]
     try:
-        j = await _dsv_call({**x, "url": url + "/_scripts/php/interface/ki_schalter.php"}, "abgleich", timeout=20, wer="botserver", liste=kis_liste())
+        j = await _dsv_call({**x, "url": url + "/_scripts/php/interface/ki_schalter.php"}, "abgleich", timeout=20, wer="botserver", liste=kis_liste(), kis=kis_kis())
         kis_uebernehmen(j.get("schalter"))
         _kis_sync.update(t=time.time(), fehler="")
         return True

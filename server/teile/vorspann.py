@@ -300,6 +300,15 @@ async def ai_chat(messages: list, max_tokens: int = 300, temperature: float = 0.
     return await _ki_eigen(messages, max_tokens, temperature, timeout)
 
 
+# Anbieter, die der Botserver auch ohne Jarvis kennt: Schlüssel von devsven.de › System › Zugänge reicht. Standard = günstigstes Modell
+KI_EIGEN_ANBIETER = {
+    "openrouter": ("OpenRouter", "https://openrouter.ai/api/v1", "openrouter/free"),
+    "apinex": ("APInex", "https://api.apinex.bond/v1", "free/gpt-6-luna"),
+    "ionos": ("IONOS", "https://openai.inference.de-txl.ionos.com/v1", "mistralai/Mistral-Small-24B-Instruct"),
+}
+KI_NAMEN = {"anthropic": "Claude", "gemini": "Gemini", "openai": "ChatGPT", "custom": "Eigene Adresse", **{p: x[0] for p, x in KI_EIGEN_ANBIETER.items()}}
+
+
 def _ki_confs() -> list[dict]:
     s, out = _secrets_load(), []
     eigen = s.get("ki_eigen") or {}   # eigene Schlüssel des Botservers (devsven.de › System › Zugänge) gehen vor denen von Jarvis
@@ -308,6 +317,9 @@ def _ki_confs() -> list[dict]:
             c = {**c, "key": eigen[c["provider"]]}
         if isinstance(c, dict) and c.get("url") and c.get("model") and (c.get("key") or c.get("provider") in ("ollama", "custom")):
             out.append(c)
+    for p, (_n, url, modell) in KI_EIGEN_ANBIETER.items():   # nur mit eigenem Schlüssel und wenn Jarvis den Anbieter nicht schon schickt
+        if eigen.get(p) and not any(c.get("provider") == p for c in out):
+            out.append({"provider": p, "url": url, "key": eigen[p], "model": modell})
     k = _env("DCB_KI_KEY", "")
     if k and _env("DCB_KI_URL", ""):
         out.insert(0, {"provider": _env("DCB_KI_ANBIETER", "custom"), "url": _env("DCB_KI_URL", "").rstrip("/"), "key": k,
@@ -317,7 +329,7 @@ def _ki_confs() -> list[dict]:
 
 async def _ki_eigen(messages: list, max_tokens: int = 300, temperature: float = 0.8, timeout: float = 45.0) -> dict:
     aus = False
-    for conf in _ki_confs():
+    for conf in kis_reihe(_ki_confs(), _KIS.get()):   # Svens Haupt- und Ausfall-KIs zuerst (nachspann.py)
         if conf.get("provider") != "ollama" and not kis_an(_KIS.get()):   # Schalter auf devsven.de, System › KI (nachspann.py)
             aus = True
             continue
