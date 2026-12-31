@@ -100,7 +100,7 @@ async def main():
     st = {x["anbieter"]: x for x in rufe[-1]["stand"]}
     check(len(rufe) == 2 and rufe[-1]["zeit"] == 100.5 and rufe[-1]["wer"] == "botserver", "einmal geprüft und mit der Prüfzeit gemeldet")
     check(not st["gemini"]["ok"] and "ungültig" in st["gemini"]["text"], f"toter Schlüssel erkannt: {st['gemini']['text']}")
-    check(not st["openai"]["ok"] and "Kontingent" in st["openai"]["text"], "leeres Kontingent erkannt")
+    check(st["openai"]["ok"] and "Schlüssel gilt" in st["openai"]["text"], f"Limit oder leeres Guthaben: Test besteht mit Hinweis (Sven 31.12.2026): {st['openai']['text']}")
     check(ALT not in json.dumps(rufe) and "cccc" not in json.dumps(rufe), "nie ein Schlüssel in der Meldung (nur die letzten 3 Zeichen)")
 
     seite.update(sync={"ok": True, "ki_pruefen": 200.0}, keys={"gemini": {"key": NEU, "t": 150.0}, "mistral": {"key": NEU, "t": 151.0}})
@@ -112,7 +112,7 @@ async def main():
     check(fp["gemini"] == hashlib.sha256(NEU.encode()).hexdigest()[:12] and rufe[-1]["eigen"] is True, "Kurzcode zum Vergleichen dabei")
     check({x["anbieter"]: x["ende"] for x in rufe[-1]["stand"]}["gemini"] == NEU[-3:], "letzte 3 Zeichen für die Anzeige dabei")
     check(rufe[-1]["habe"] == {"gemini": 150.0, "mistral": 151.0}, "Quittung auch für nicht eingetragene Anbieter")
-    check({x["anbieter"]: x["ok"] for x in rufe[-1]["stand"]} == {"gemini": True, "openai": False}, "Gemini geht wieder")
+    check({x["anbieter"]: x["ok"] for x in rufe[-1]["stand"]} == {"gemini": True, "openai": True}, "Gemini geht wieder, OpenAI am Limit gilt als bestanden")
 
     s = b._secrets_load()
     s["ki_eigen"]["gemini"] = ALT

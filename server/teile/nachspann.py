@@ -54,10 +54,14 @@ async def _ki_test(conf: dict) -> dict:
         return {**aus, "text": f"nicht erreichbar ({type(exc).__name__})"}
     if r.status_code == 200:
         return {**aus, "ok": True, "text": "ok"}
+    # Sven 31.12.2026: „Testen muss auch ohne Guthaben überall gehen“. Erkennt der Anbieter den Schlüssel, besteht der Test mit Hinweis
+    leer = r.status_code == 402 or _re.search(r"insufficient_quota|exceeded your current quota|billing|credit balance|insufficient (credit|balance|funds)", r.text, _re.I)
+    if leer and r.status_code != 401:
+        return {**aus, "ok": True, "text": "Schlüssel gilt, das Guthaben ist aber leer"}
+    if r.status_code == 429:
+        return {**aus, "ok": True, "text": "Schlüssel gilt, Limit gerade erreicht (HTTP 429)"}
     if r.status_code == 401 or _re.search(r"API[ _]?key", r.text, _re.I):
         t = "Schlüssel ungültig oder gelöscht"
-    elif r.status_code == 429:
-        t = "Kontingent erschöpft (HTTP 429)"
     else:
         t = f"HTTP {r.status_code}"
     if conf.get("key") and conf["key"] == _env("DCB_KI_KEY", ""):
